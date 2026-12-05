@@ -98,12 +98,14 @@ test('Navisworks IFC keeps the smaller input window', async t => {
   assert.deepEqual(slices, [[0, 64 * 1024]]);
 });
 
-test('Revit HTML uses the larger input window', async t => {
-  const slices = await run(t, 'model.rvt', 'html', 8 * MiB, read => {
-    assert.deepEqual(read(0, 1), [0]);
+for (const format of ['html', 'glb', 'obj']) {
+  test(`Revit ${format} uses the larger input window`, async t => {
+    const slices = await run(t, 'model.rvt', format, 8 * MiB, read => {
+      assert.deepEqual(read(0, 1), [0]);
+    });
+    assert.deepEqual(slices, [[0, 4 * MiB]]);
   });
-  assert.deepEqual(slices, [[0, 4 * MiB]]);
-});
+}
 
 test('shows the kernel error when the CLI prints a report path afterward', async t => {
   const error = 'error: The target schema is missing a required class.';

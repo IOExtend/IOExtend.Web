@@ -55,6 +55,7 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
     if (!file.size || (downgrade || probe ? !isRevit(file.name) : !spec))
       fail('invalidOperation');
     const revitIfc = isRevit(file.name) && (format === 'ifc' || format === 'ifc-parameters');
+    const revitScene = spec?.tool === 'RevitScene';
 
     let progress = {};
     let bytesRead = 0;
@@ -92,7 +93,7 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
     runtime.setModuleImports('operation', {
       reportProgress: stage,
       reportTiming(detail) {
-        console.debug('IFC timing', detail, JSON.stringify({
+        console.debug(revitScene ? 'Revit scene timing' : 'IFC timing', detail, JSON.stringify({
           wasmBytes: runtime.localHeapViewU8?.().byteLength,
           scratchReads, scratchReadBytes, scratchWrites, scratchWrittenBytes,
         }));
@@ -115,7 +116,7 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
       },
     });
     const fs = runtime.Module.FS;
-    const largeWindow = isRevit(file.name) && (downgrade || format === 'ifc' || format === 'ifc-parameters' || format === 'html');
+    const largeWindow = (downgrade && isRevit(file.name)) || revitIfc || revitScene;
     const input = mountInput(fs, '/input', file, count => {
       bytesRead += count;
       publish();
@@ -165,21 +166,23 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
       };
     }
     const ifcScratch = revitIfc && scratchDirectory && typeof Runner.RunIfcWithScratch === 'function';
-    const scratchPaths = ifcScratch ? ['/scratch/partitions', '/scratch/export'] : [];
+    const canTransferScratch = typeof runtime.localHeapViewU8 === 'function';
+    const sceneScratch = revitScene && scratchDirectory && canTransferScratch && typeof Runner.RunRevitSceneWithDirectScratch === 'function';
+    const scratchPaths = ifcScratch || sceneScratch ? ['/scratch/partitions', '/scratch/export'] : [];
     localStorage = await createResultStorage(fs, output, scratchDirectory, downgrade ? 24 : 2, scratchPaths, downgrade);
     stage(downgrade ? 'plan' : 'decode');
     const argumentsJson = JSON.stringify(args);
     let response;
-    if (ifcScratch && localStorage) {
+    if (scratchPaths.length && localStorage) {
       runtime.Module._ioextend_set_sgen_pool?.(1);
       fs.mkdir('/scratch');
       try {
-        if (typeof Runner.RunIfcWithDirectScratch === 'function' && typeof runtime.localHeapViewU8 === 'function') {
+        if (sceneScratch || (canTransferScratch && typeof Runner.RunIfcWithDirectScratch === 'function')) {
           scratchNodes = scratchPaths.map(path => {
             fs.writeFile(path, new Uint8Array());
             return fs.lookupPath(path).node;
           });
-          response = Runner.RunIfcWithDirectScratch(argumentsJson);
+          response = sceneScratch ? Runner.RunRevitSceneWithDirectScratch(argumentsJson) : Runner.RunIfcWithDirectScratch(argumentsJson);
         } else {
           response = Runner.RunIfcWithScratch(argumentsJson);
         }

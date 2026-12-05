@@ -53,6 +53,9 @@ internal static partial class Runner
 
     [JSExport]
     internal static string RunIfcWithDirectScratch(string arguments) => Run("RvtIO.Cli", arguments, ifcScratch: true, directScratch: true);
+
+    [JSExport]
+    internal static string RunRevitSceneWithDirectScratch(string arguments) => Run("RevitScene", arguments, ifcScratch: false, directScratch: true);
 #endif
 
     private static string Run(string tool, string arguments, bool ifcScratch, bool directScratch)
@@ -61,7 +64,7 @@ internal static partial class Runner
 #if MODEL_EXPORT
         if (tool is "RevitScene" or "NwcScene")
         {
-            try { return ExportScene(tool, args); }
+            try { return ExportScene(tool, args, directScratch); }
             catch (Exception error) { return Failure(error, "", ""); }
         }
 #endif
@@ -154,7 +157,7 @@ internal static partial class Runner
         [JSMarshalAs<JSType.Number>] long completed, [JSMarshalAs<JSType.Number>] long total);
 
 #if MODEL_EXPORT
-    private static string ExportScene(string tool, string[] args)
+    private static string ExportScene(string tool, string[] args, bool directScratch)
     {
         if (args is not [var input, var output]) throw new ArgumentException("Не заданы пути к файлам.");
         if (tool == "NwcScene")
@@ -162,7 +165,7 @@ internal static partial class Runner
             var nwc = NwcSceneReader.Read(input);
             return WriteScene(nwc.Document, nwc.Diagnostics, output);
         }
-        var result = RvtSceneReader.Read(input, new RvtSceneOptions
+        var options = new RvtSceneOptions
         {
             ReadProgress = new InlineProgress<RvtReadProgress>(update =>
             {
@@ -177,7 +180,22 @@ internal static partial class Runner
             MeshProgress = new InlineProgress<(int Completed, int Total)>(update =>
                 ReportProgress("meshes", update.Completed, update.Total)),
 #endif
-        });
+        };
+#if RVT_PARTITION_SCRATCH
+        if (directScratch)
+        {
+            options.ModelKey = Path.GetFileName(input);
+            options.ReadSourceSceneGeometry = true;
+            options.CreatePartitionScratch = () => new BrowserScratchStream();
+            using var source = File.OpenRead(input);
+            using var archive = new BrowserScratchStream(triangles: true);
+            var scene = RvtSceneReader.ReadStream(source, options, archive);
+            string response = WriteScene(scene.Document, scene.Diagnostics, output);
+            ReportTiming("OPFS scene export");
+            return response;
+        }
+#endif
+        var result = RvtSceneReader.Read(input, options);
         return WriteScene(result.Document, result.Diagnostics, output);
     }
 
