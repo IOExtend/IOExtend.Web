@@ -99,6 +99,64 @@ function bufferResult(handle) {
   };
 }
 
+function bufferScratchWrites(handle) {
+  const bytes = new Uint8Array(resultPageSize);
+  let start = 0;
+  let length = 0;
+  let storedSize = 0;
+
+  function drain() {
+    for (let written = 0; written < length;) {
+      const count = handle.write(bytes.subarray(written, length), { at: start + written });
+      if (count <= 0) throw new Error('Could not write operation scratch.');
+      written += count;
+      storedSize = Math.max(storedSize, start + written);
+    }
+    length = 0;
+  }
+
+  function flush() {
+    drain();
+    handle.flush();
+  }
+
+  return {
+    read(destination, { at }) {
+      const end = at + destination.length;
+      if (length && at >= start && end <= start + length) {
+        destination.set(bytes.subarray(at - start, end - start));
+        return destination.length;
+      }
+      if (length && (end > storedSize || (at < start + length && end > start))) drain();
+      return handle.read(destination, { at });
+    },
+    write(source, { at }) {
+      if (length && (at < start || at > start + length || at + source.length > start + bytes.length)) drain();
+      if (source.length > bytes.length) {
+        const written = handle.write(source, { at });
+        storedSize = Math.max(storedSize, at + written);
+        return written;
+      }
+      if (!length) start = at;
+      const offset = at - start;
+      bytes.set(source, offset);
+      length = Math.max(length, offset + source.length);
+      return source.length;
+    },
+    truncate(size) {
+      if (size !== 0) drain();
+      handle.truncate(size);
+      length = 0;
+      storedSize = size;
+    },
+    flush,
+    close() {
+      try { drain(); }
+      finally { handle.close(); }
+    },
+  };
+}
+
 export async function createResultStorage(fs, output, directory, slotsNeeded, scratchPaths = [], bufferResults = false) {
   if (!directory || !globalThis.FileSystemFileHandle?.prototype.createSyncAccessHandle) return;
 
@@ -137,12 +195,14 @@ export async function createResultStorage(fs, output, directory, slotsNeeded, sc
     // Revit names temporary files after the result. NwcIO uses an independent name.
     const isTemporary = path.endsWith('.tmp') &&
       (temporaryPrefixes.some(prefix => path.startsWith(prefix)) || /^\/result\/nwcio-[0-9a-f]{32}\.tmp$/.test(path));
-    if (!fs.isFile(mode) || (!outputs.includes(path) && !isTemporary && !scratchPaths.includes(path))) return node;
+    const isScratch = scratchPaths.includes(path);
+    if (!fs.isFile(mode) || (!outputs.includes(path) && !isTemporary && !isScratch)) return node;
     const slot = slots.find(item => !item.used);
     if (!slot) return node;
     slot.used = true;
     mapped.set(node, slot);
-    if (bufferResults && !scratchPaths.includes(path)) slot.buffered = bufferResult(slot.handle);
+    if (isScratch) slot.buffered = bufferScratchWrites(slot.handle);
+    else if (bufferResults) slot.buffered = bufferResult(slot.handle);
     const handle = slot.buffered ?? slot.handle;
     const { setattr } = node.node_ops;
     node.node_ops = { ...node.node_ops, setattr(target, { size, ...attrs }) {

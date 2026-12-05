@@ -147,7 +147,41 @@ test('operation scratch uses OPFS and can be cleared before downloading the resu
   result.stream_ops.write(null, Uint8Array.of(3), 0, 1, 0);
   fs.unlink(path);
   assert.deepEqual(handles.map(file => file.size), [0, 1]);
+  assert.equal(handles[0].writeCount, 0);
   assert.deepEqual([...new Uint8Array(await (await storage.result('result.rvt')).arrayBuffer())], [3]);
+});
+
+test('scratch batches neighbouring writes and reads pending bytes and sparse gaps', async t => {
+  const { fs, directory, handles } = fakeStorage(t);
+  const path = '/scratch/export';
+  const storage = await createResultStorage(fs, output, directory, 1, [path]);
+  const node = fs.mknod(path, 1);
+  function write(at, values) {
+    assert.equal(node.stream_ops.write(null, Uint8Array.from(values), 0, values.length, at), values.length);
+  }
+  function read(at, length) {
+    const bytes = new Uint8Array(length);
+    assert.equal(node.stream_ops.read(null, bytes, 0, length, at), length);
+    return [...bytes];
+  }
+
+  for (let at = 0; at < 10; at++) write(at, [at + 1]);
+  write(7, [17, 18]);
+  assert.deepEqual(read(6, 4), [7, 17, 18, 10]);
+  assert.equal(handles[0].writeCount, 0);
+
+  const distant = 2 ** 31 + 7;
+  write(distant, [11, 12, 13]);
+  assert.equal(handles[0].writeCount, 5);
+  assert.deepEqual(read(0, 2), [1, 2]);
+  assert.equal(handles[0].writeCount, 5);
+  assert.deepEqual(read(distant - 2, 5), [0, 0, 11, 12, 13]);
+  assert.equal(handles[0].writeCount, 7);
+
+  write(distant + 3, [14]);
+  node.node_ops.setattr(node, { size: distant + 2 });
+  assert.deepEqual(read(distant, 2), [11, 12]);
+  storage.close();
 });
 
 test('an unavailable OPFS handle closes the earlier handles before falling back', async t => {
