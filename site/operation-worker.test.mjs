@@ -62,11 +62,17 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
     },
   };
   const dotnet = {
-    withEnvironmentVariable() { return this; },
+    withEnvironmentVariable(name, value) {
+      options.onEnvironmentVariable?.(name, value);
+      return this;
+    },
     withModuleConfig() { return this; },
     async create() { return runtime; },
   };
-  await runOperation(dotnet, { file, format, target: options.target, allowLoss: options.allowLoss });
+  await runOperation(dotnet, {
+    file, format, target: options.target, allowLoss: options.allowLoss,
+    scratchDirectory: options.scratchDirectory,
+  });
   const result = messages.at(-1);
   if (response.exitCode !== 0) return result;
   assert.ok(result?.file instanceof File, JSON.stringify(result));
@@ -104,6 +110,23 @@ for (const format of ['html', 'glb', 'obj']) {
       assert.deepEqual(read(0, 1), [0]);
     });
     assert.deepEqual(slices, [[0, 4 * MiB]]);
+  });
+}
+
+for (const [format, withScratch, parameters] of [
+  ['html', true, 'soft-heap-limit=512m,nursery-size=16m'],
+  ['glb', true, 'soft-heap-limit=512m,nursery-size=16m'],
+  ['obj', true, 'soft-heap-limit=512m,nursery-size=16m'],
+  ['html', false, 'soft-heap-limit=512m'],
+  ['ifc-parameters', true, 'soft-heap-limit=512m,nursery-size=32m'],
+]) {
+  test(`Revit ${format} sets GC parameters with scratch storage ${withScratch}`, async t => {
+    const configuration = [];
+    await run(t, 'model.rvt', format, MiB, undefined, undefined, {
+      scratchDirectory: withScratch ? {} : undefined,
+      onEnvironmentVariable: (name, value) => configuration.push([name, value]),
+    });
+    assert.deepEqual(configuration, [['MONO_GC_PARAMS', parameters]]);
   });
 }
 

@@ -73,9 +73,12 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
     }
 
     stage('runtime');
+    const nurserySize = revitIfc ? 32 : revitScene ? 16 : 0;
+    const gcParameters = scratchDirectory && nurserySize
+      ? `soft-heap-limit=512m,nursery-size=${nurserySize}m`
+      : 'soft-heap-limit=512m';
     const builder = !probe && isRevit(file.name)
-      ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS',
-        revitIfc && scratchDirectory ? 'soft-heap-limit=512m,nursery-size=32m' : 'soft-heap-limit=512m')
+      ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', gcParameters)
       : dotnet;
     const runtime = await builder.withModuleConfig({
       printErr(message) {
