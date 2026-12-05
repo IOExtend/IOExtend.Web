@@ -3,6 +3,10 @@ import { scratchUnavailable } from './scratch-directory.js';
 const resultPageSize = 256 * 1024;
 const resultPageCount = 4;
 
+export function revitTemporaryPrefix(output) {
+  return '/result/.' + output.split('/').at(-1) + '.';
+}
+
 function bufferResult(handle) {
   const pages = new Map();
   let size = 0;
@@ -101,7 +105,7 @@ export async function createResultStorage(fs, output, directory, slotsNeeded, sc
   const slots = [];
   const mapped = new WeakMap();
   const outputs = Array.isArray(output) ? output : [output];
-  const temporaryPrefixes = outputs.map(path => '/result/.' + path.split('/').at(-1) + '.');
+  const temporaryPrefixes = outputs.map(revitTemporaryPrefix);
   const { mknod, unlink } = fs;
   let closed = false;
   function close() {

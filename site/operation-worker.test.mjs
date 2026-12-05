@@ -29,7 +29,10 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
       return bytes.buffer;
     }
   };
-  globalThis.self = { postMessage: message => messages.push(message) };
+  globalThis.self = { postMessage(message) {
+    messages.push(message);
+    if (message.progress) options.onProgress?.(message.progress);
+  } };
 
   const input = { stream_ops: {} };
   const fs = {
@@ -39,6 +42,8 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
     analyzePath() { return { exists: true }; },
     stat() { return { size: 1 }; },
     readFile() { return Uint8Array.of(1); },
+    read() { return 1; },
+    write() { return 1; },
   };
   const runtime = {
     Module: { FS: fs },
@@ -49,7 +54,7 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
         Runner: {
           ReadRevitVersion() { return 2026; },
           Run(tool, args) {
-            options.onRun?.(tool, JSON.parse(args));
+            options.onRun?.(tool, JSON.parse(args), fs);
             readInput?.((position, count) => {
               const destination = new Uint8Array(count);
               const read = input.stream_ops.read(null, destination, 0, count, position);
@@ -172,3 +177,23 @@ for (const allowLoss of [undefined, true, 'true']) {
     assert.ok(requested);
   });
 }
+
+test('reports downgrade verification when the kernel reads the temporary RVT', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(1)));
+  const phases = [];
+  await run(t, 'model.rvt', 'downgrade', MiB, undefined, undefined, {
+    target: 2024,
+    onProgress: ({ phase }) => phases.push(phase),
+    onRun(_tool, _args, fs) {
+      const temporary = '/result/.model.rvt.abcdef0123456789abcdef0123456789.tmp';
+      fs.write({ path: temporary, isWrite: true });
+      fs.read({ path: temporary, isWrite: true });
+      fs.read({ path: '/result/downgrade.json', isWrite: false });
+      assert.equal(phases.at(-1), 'write');
+      fs.read({ path: temporary, isWrite: false });
+      assert.equal(phases.at(-1), 'verify');
+      fs.write({ path: '/result/downgrade.json.abcdef0123456789abcdef0123456789.tmp', isWrite: true });
+      assert.equal(phases.at(-1), 'verify');
+    },
+  });
+});

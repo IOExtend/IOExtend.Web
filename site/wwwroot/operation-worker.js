@@ -1,6 +1,6 @@
 import { exportFormats, extensionOf, isRevit } from './formats.js';
 import { targetReleases } from './revit-versions.js';
-import { createResultStorage } from './operation-result-storage.js';
+import { createResultStorage, revitTemporaryPrefix } from './operation-result-storage.js';
 
 function fail(key, values) {
   throw Object.assign(new Error(key), { localized: { key, values } });
@@ -168,8 +168,8 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     fs.write = function (stream, ...args) {
       const count = write.call(this, stream, ...args);
       // Some writers save a temporary sibling and rename it after a successful write.
-      if (count > 0 && stream.path.startsWith('/result/') &&
-          progress.phase !== 'report' && stream.path !== report) {
+      if (count > 0 && stream.path.startsWith('/result/') && progress.phase !== 'report' &&
+          stream.path !== report && !stream.path.startsWith(report + '.')) {
         bytesWritten += count;
         stage('write');
       }
@@ -177,8 +177,10 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     };
     if (downgrade) {
       const read = fs.read;
+      const temporaryPrefix = revitTemporaryPrefix(output);
       fs.read = function (stream, ...args) {
-        if (progress.phase === 'write' && stream.path === output && !stream.isWrite)
+        if (progress.phase === 'write' && !stream.isWrite &&
+            (stream.path === output || (stream.path.startsWith(temporaryPrefix) && stream.path.endsWith('.tmp'))))
           stage('verify');
         return read.call(this, stream, ...args);
       };
