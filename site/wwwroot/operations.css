@@ -93,6 +93,8 @@
 }
 #target-version:disabled { opacity: .65; }
 #source-version[data-error] { color: var(--error); }
+.downgrade-omissions { box-sizing: border-box; max-width: max-content; min-height: 44px; margin-top: .55rem; }
+.downgrade-omissions:has(input:disabled) { color: var(--muted); cursor: default; }
 .downgrade-note { margin: 1rem 0 0; max-width: 42ch; }
 .operation-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: 1.35rem; }
 #operation-progress {

@@ -45,7 +45,7 @@ function mountInput(fs, directory, file, onRead, windowSize) {
   return path;
 }
 
-export async function runOperation(dotnet, { file, format, target, scratchDirectory }) {
+export async function runOperation(dotnet, { file, format, target, scratchDirectory, allowLoss }) {
   let memoryError;
   let localStorage;
   try {
@@ -140,6 +140,7 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
       const profile = `/result/profile-${target}.rvt`;
       fs.writeFile(profile, new Uint8Array(await response.arrayBuffer()));
       args = ['downgrade', input, '--target-profile', profile, '--output', output, '--report', report];
+      if (allowLoss === true) args.push('--allow-loss');
     } else {
       args = spec.args(input, output);
     }
@@ -165,7 +166,7 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
     }
     const ifcScratch = revitIfc && scratchDirectory && typeof Runner.RunIfcWithScratch === 'function';
     const scratchPaths = ifcScratch ? ['/scratch/partitions', '/scratch/export'] : [];
-    localStorage = await createResultStorage(fs, output, scratchDirectory, downgrade ? 24 : 2, scratchPaths);
+    localStorage = await createResultStorage(fs, output, scratchDirectory, downgrade ? 24 : 2, scratchPaths, downgrade);
     stage(downgrade ? 'plan' : 'decode');
     const argumentsJson = JSON.stringify(args);
     let response;

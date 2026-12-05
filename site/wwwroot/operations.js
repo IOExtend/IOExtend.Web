@@ -10,6 +10,7 @@ const panel = byId('operations');
 const drop = byId('operation-drop');
 const input = byId('operation-input');
 const targetVersion = byId('target-version');
+const allowDowngradeOmissions = byId('allow-downgrade-omissions');
 const sourceVersion = byId('source-version');
 const chooseFile = byId('choose-operation');
 const submit = byId('run-operation');
@@ -132,6 +133,7 @@ function updateControls(state) {
   targetVersion.disabled = running || mode !== 'downgrade' || !targetReleases(state.version).length;
   drop.classList.toggle('busy', running);
   for (const checkbox of panel.querySelectorAll('input[type=checkbox]')) checkbox.disabled = running;
+  allowDowngradeOmissions.disabled = targetVersion.disabled || !state.target;
   submit.disabled = running || !accepts(mode, modelFile) ||
     (mode === 'export' ? !state.selected.size : !state.target);
   cancel.hidden = task?.mode !== mode || !running;
@@ -279,6 +281,7 @@ function route() {
 export function selectModelFile(file) {
   if (task) return;
   modelFile = file;
+  allowDowngradeOmissions.checked = false;
   for (const state of Object.values(states)) {
     state.probe?.abort();
     state.probe = state.version = state.versionError = state.target = undefined;
@@ -369,6 +372,7 @@ async function start(event) {
         scratch = await createScratch('ioextend-operation', job.signal);
         const result = await runWorker(job, {
           file: modelFile, format: format.id, target: state.target, scratchDirectory: scratch?.directory,
+          allowLoss: job.mode === 'downgrade' && allowDowngradeOmissions.checked,
         }, reportProgress);
         job.signal.throwIfAborted();
         state.results.push({ ...result, url: URL.createObjectURL(result.file),
@@ -402,6 +406,7 @@ input.addEventListener('change', () => { selectFile(input.files[0]); input.value
 targetVersion.addEventListener('change', () => {
   const state = states.downgrade;
   state.target = Number(targetVersion.value);
+  allowDowngradeOmissions.checked = false;
   updateControls(state);
 });
 byId('operation-form').addEventListener('submit', start);

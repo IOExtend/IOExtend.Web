@@ -29,7 +29,7 @@ function fakeStorage(t) {
   const directory = {
     async getFileHandle() {
       const bytes = new Map();
-      const file = { size: 0, closeCount: 0 };
+      const file = { size: 0, closeCount: 0, writeCount: 0 };
       const handle = {
         close() { file.closeCount++; },
         flush() {},
@@ -39,6 +39,7 @@ function fakeStorage(t) {
           return count;
         },
         write(data, { at }) {
+          file.writeCount++;
           const count = Math.min(2, data.length);
           for (let i = 0; i < count; i++) bytes.set(at + i, data[i]);
           file.size = Math.max(file.size, at + count);
@@ -66,7 +67,7 @@ function fakeStorage(t) {
 
 test('a verified temporary result survives rename and partial writes', async t => {
   const { fs, directory, handles } = fakeStorage(t);
-  const storage = await createResultStorage(fs, output, directory, 2);
+  const storage = await createResultStorage(fs, output, directory, 2, [], true);
   const temporary = '/result/.model.rvt.first.tmp';
   const deleted = fs.mknod('/result/.model.rvt.deleted.tmp', 1);
   deleted.stream_ops.write(null, Uint8Array.of(1, 1, 1), 0, 3, 0);
@@ -85,7 +86,7 @@ test('a verified temporary result survives rename and partial writes', async t =
 
 test('offsets above 2 GiB remain seekable without allocating the intervening data', async t => {
   const { fs, directory } = fakeStorage(t);
-  const storage = await createResultStorage(fs, output, directory, 1);
+  const storage = await createResultStorage(fs, output, directory, 1, [], true);
   const node = fs.mknod(output, 1);
   const position = 2 ** 31 + 7;
   assert.equal(node.stream_ops.write(null, Uint8Array.of(7, 8, 9), 0, 3, position), 3);
@@ -93,6 +94,32 @@ test('offsets above 2 GiB remain seekable without allocating the intervening dat
   const read = new Uint8Array(5);
   assert.equal(node.stream_ops.read(null, read, 1, 4, position - 1), 4);
   assert.deepEqual([...read], [0, 0, 7, 8, 9]);
+  storage.close();
+});
+
+test('downgrade writes coalesce and interleaved reads see the current bytes after eviction', async t => {
+  const { fs, directory, handles } = fakeStorage(t);
+  const storage = await createResultStorage(fs, output, directory, 1, [], true);
+  const node = fs.mknod(output, 1);
+  const write = (at, value) => node.stream_ops.write(null, Uint8Array.of(value), 0, 1, at);
+  const read = (at, length) => {
+    const destination = new Uint8Array(length);
+    assert.equal(node.stream_ops.read(null, destination, 0, length, at), length);
+    return [...destination];
+  };
+
+  for (let at = 0; at < 20; at++) write(at, at + 1);
+  assert.equal(handles[0].writeCount, 0);
+  assert.deepEqual(read(0, 3), [1, 2, 3]);
+  node.stream_ops.fsync();
+  assert.equal(handles[0].writeCount, 10);
+
+  const page = 256 * 1024;
+  write(0, 77);
+  for (let i = 1; i <= 4; i++) write(i * page, 20 + i);
+  assert.deepEqual(read(0, 3), [77, 2, 3]);
+  assert.deepEqual(read(page - 1, 2), [0, 21]);
+  assert.equal(node.usedBytes, 4 * page + 1);
   storage.close();
 });
 

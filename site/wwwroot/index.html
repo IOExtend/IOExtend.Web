@@ -98,6 +98,10 @@
           <select id="target-version" aria-describedby="source-version" disabled>
             <option value="">Выберите версию</option>
           </select>
+          <label class="format-option downgrade-omissions">
+            <input id="allow-downgrade-omissions" type="checkbox" disabled>
+            <span data-i18n="downgradeAllowOmissions">Пропустить несовместимые данные и указать их в отчёте</span>
+          </label>
           <p class="operation-hint downgrade-note" data-i18n="downgradeNote">Экспериментально. Часть данных, специфичных для новой версии, может быть недоступна в полученной копии.</p>
         </div>
         <div class="operation-actions">

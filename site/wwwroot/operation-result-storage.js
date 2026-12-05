@@ -1,6 +1,101 @@
 import { scratchUnavailable } from './scratch-directory.js';
 
-export async function createResultStorage(fs, output, directory, slotsNeeded, scratchPaths = []) {
+const resultPageSize = 256 * 1024;
+const resultPageCount = 4;
+
+function bufferResult(handle) {
+  const pages = new Map();
+  let size = 0;
+  let storedSize = 0;
+
+  function writePage(offset, page) {
+    for (let written = page.first; written < page.end;) {
+      const count = handle.write(page.bytes.subarray(written, page.end), { at: offset + written });
+      if (count <= 0) throw new Error('Could not write the operation result.');
+      written += count;
+      storedSize = Math.max(storedSize, offset + written);
+    }
+    page.first = resultPageSize;
+    page.end = 0;
+  }
+
+  function pageAt(start) {
+    const cached = pages.get(start);
+    if (cached) {
+      pages.delete(start);
+      pages.set(start, cached);
+      return cached;
+    }
+
+    let bytes;
+    if (pages.size === resultPageCount) {
+      const [oldest, page] = pages.entries().next().value;
+      writePage(oldest, page);
+      pages.delete(oldest);
+      bytes = page.bytes;
+      bytes.fill(0);
+    } else bytes = new Uint8Array(resultPageSize);
+
+    const end = Math.min(resultPageSize, storedSize - start);
+    for (let read = 0; read < end;) {
+      const count = handle.read(bytes.subarray(read, end), { at: start + read });
+      if (count <= 0) throw new Error('Could not read the operation result.');
+      read += count;
+    }
+    const page = { bytes, first: resultPageSize, end: 0 };
+    pages.set(start, page);
+    return page;
+  }
+
+  function flush() {
+    for (const [offset, page] of pages) writePage(offset, page);
+    handle.flush();
+  }
+
+  return {
+    read(target, { at }) {
+      const count = Math.min(target.length, Math.max(0, size - at));
+      for (let read = 0; read < count;) {
+        const position = at + read;
+        const offset = position % resultPageSize;
+        const length = Math.min(count - read, resultPageSize - offset);
+        target.set(pageAt(position - offset).bytes.subarray(offset, offset + length), read);
+        read += length;
+      }
+      return count;
+    },
+    write(source, { at }) {
+      for (let written = 0; written < source.length;) {
+        const position = at + written;
+        const offset = position % resultPageSize;
+        const length = Math.min(source.length - written, resultPageSize - offset);
+        const page = pageAt(position - offset);
+        page.bytes.set(source.subarray(written, written + length), offset);
+        page.first = Math.min(page.first, offset);
+        page.end = Math.max(page.end, offset + length);
+        written += length;
+      }
+      if (source.length) size = Math.max(size, at + source.length);
+      return source.length;
+    },
+    truncate(length) {
+      if (length !== 0) flush();
+      handle.truncate(length);
+      pages.clear();
+      size = storedSize = length;
+    },
+    flush,
+    close() {
+      try { flush(); }
+      finally {
+        pages.clear();
+        handle.close();
+      }
+    },
+  };
+}
+
+export async function createResultStorage(fs, output, directory, slotsNeeded, scratchPaths = [], bufferResults = false) {
   if (!directory || !globalThis.FileSystemFileHandle?.prototype.createSyncAccessHandle) return;
 
   const slots = [];
@@ -14,8 +109,8 @@ export async function createResultStorage(fs, output, directory, slotsNeeded, sc
     fs.mknod = mknod;
     fs.unlink = unlink;
     let firstError;
-    for (const { handle } of slots) {
-      try { handle.close(); }
+    for (const { handle, buffered } of slots) {
+      try { (buffered ?? handle).close(); }
       catch (error) { firstError ??= error; }
     }
     if (firstError) throw firstError;
@@ -42,7 +137,8 @@ export async function createResultStorage(fs, output, directory, slotsNeeded, sc
     if (!slot) return node;
     slot.used = true;
     mapped.set(node, slot);
-    const { handle } = slot;
+    if (bufferResults && !scratchPaths.includes(path)) slot.buffered = bufferResult(slot.handle);
+    const handle = slot.buffered ?? slot.handle;
     const { setattr } = node.node_ops;
     node.node_ops = { ...node.node_ops, setattr(target, { size, ...attrs }) {
       if (size !== undefined) {
@@ -76,7 +172,8 @@ export async function createResultStorage(fs, output, directory, slotsNeeded, sc
     const slot = node && mapped.get(node);
     unlink.call(this, path);
     if (!slot) return;
-    slot.handle.truncate(0);
+    (slot.buffered ?? slot.handle).truncate(0);
+    slot.buffered = undefined;
     slot.used = false;
     mapped.delete(node);
   };

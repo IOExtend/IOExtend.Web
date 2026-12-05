@@ -124,7 +124,16 @@ async function download(page, selector) {
     const choices = await page.locator('#target-version option').evaluateAll(options =>
       options.map(option => Number(option.value)).filter(Boolean));
     assert.deepEqual(choices, [2026, 2025, 2024, 2023, 2022, 2021, 2020].filter(version => version < year));
-    await page.getByLabel('Целевая версия Revit').selectOption(target);
+    const targetChoice = page.getByLabel('Целевая версия Revit');
+    const allowOmissions = page.getByRole('checkbox', { name: 'Пропустить несовместимые данные и указать их в отчёте' });
+    assert(await allowOmissions.isDisabled());
+    await targetChoice.selectOption(target);
+    assert(!await allowOmissions.isChecked());
+    await allowOmissions.check();
+    await targetChoice.selectOption('');
+    assert(await allowOmissions.isDisabled());
+    assert(!await allowOmissions.isChecked());
+    await targetChoice.selectOption(target);
     await observeProgress(page);
     await page.getByRole('button', { name: 'Создать копию' }).click();
     await ready(page);
@@ -142,11 +151,13 @@ async function download(page, selector) {
     assert.equal(report.output.release, report.profile.release);
     console.log(`Revit ${report.source.release} → ${report.output.release} produces a compound-file copy and matching report.`);
 
+    await allowOmissions.check();
     await page.locator('#operation-input').setInputFiles({
       name: 'damaged.rvt', mimeType: 'application/octet-stream', buffer: Buffer.from('not a compound file')
     });
     await sourceVersion.getByText('Не удалось определить версию.', { exact: false }).waitFor();
     assert(await page.locator('#target-version').isDisabled());
+    assert(!await allowOmissions.isChecked());
     assert(await page.locator('#run-operation').isDisabled());
     assert.equal(await page.locator('#operation-downloads a').count(), 0);
 
