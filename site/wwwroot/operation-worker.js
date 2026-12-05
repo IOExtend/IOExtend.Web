@@ -45,19 +45,29 @@ function mountInput(fs, directory, file, onRead, windowSize) {
   return path;
 }
 
-export async function runOperation(dotnet, { file, format, target, scratchDirectory, allowLoss }) {
+export async function runOperation(dotnet, { file, format, sceneFormats, target, scratchDirectory, allowLoss }) {
   let memoryError;
   let localStorage;
   try {
     const downgrade = format === 'downgrade';
     const probe = format === 'revit-version';
-    const spec = exportFormats(file.name).find(candidate => candidate.id === format);
+    const available = exportFormats(file.name);
+    const spec = available.find(candidate => candidate.id === format);
     if (!file.size || (downgrade || probe ? !isRevit(file.name) : !spec))
       fail('invalidOperation');
     const revitIfc = isRevit(file.name) && (format === 'ifc' || format === 'ifc-parameters');
     const revitScene = spec?.tool === 'RevitScene';
+    let sceneSpecs;
+    if (sceneFormats !== undefined) {
+      if (!revitScene || !Array.isArray(sceneFormats) || sceneFormats.length < 2 || sceneFormats.length > 3 ||
+          sceneFormats[0] !== format || new Set(sceneFormats).size !== sceneFormats.length)
+        fail('invalidOperation');
+      sceneSpecs = sceneFormats.map(id => available.find(candidate => candidate.id === id));
+      if (sceneSpecs.some(item => item?.tool !== 'RevitScene')) fail('invalidOperation');
+    }
 
     let progress = {};
+    let resultIndex = 0;
     let bytesRead = 0;
     let bytesWritten = 0;
     let lastUpdate = -Infinity;
@@ -67,8 +77,12 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
       self.postMessage({ progress: { ...progress, bytesRead, bytesWritten } });
     }
     function stage(phase, completed = 0, total = 0) {
-      const changed = phase !== progress.phase || total !== progress.total;
-      progress = { phase, completed, total };
+      if (sceneSpecs && phase === 'encode' && total === sceneSpecs.length) {
+        resultIndex = completed;
+        completed = total = 0;
+      }
+      const changed = phase !== progress.phase || total !== progress.total || resultIndex !== progress.resultIndex;
+      progress = { phase, completed, total, resultIndex };
       publish(changed || (total > 0 && completed === total));
     }
 
@@ -133,6 +147,7 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
     fs.mkdir('/result');
     const suffix = downgrade ? '.revit-' + target + extensionOf(file.name) : spec.suffix;
     const output = '/result/model' + (downgrade ? extensionOf(file.name) : suffix);
+    const sceneOutputs = sceneSpecs?.map(item => '/result/model' + item.suffix);
     const report = '/result/downgrade.json';
     let args;
     if (downgrade) {
@@ -146,7 +161,7 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
       args = ['downgrade', input, '--target-profile', profile, '--output', output, '--report', report];
       if (allowLoss === true) args.push('--allow-loss');
     } else {
-      args = spec.args(input, output);
+      args = sceneOutputs ? [input, ...sceneOutputs] : spec.args(input, output);
     }
 
     const write = fs.write;
@@ -171,8 +186,17 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
     const ifcScratch = revitIfc && scratchDirectory && typeof Runner.RunIfcWithScratch === 'function';
     const canTransferScratch = typeof runtime.localHeapViewU8 === 'function';
     const sceneScratch = revitScene && scratchDirectory && canTransferScratch && typeof Runner.RunRevitSceneWithDirectScratch === 'function';
+    if (sceneSpecs && (!sceneScratch || typeof Runner.RunRevitSceneBatch !== 'function')) {
+      self.postMessage({ separate: true });
+      return;
+    }
     const scratchPaths = ifcScratch || sceneScratch ? ['/scratch/partitions', '/scratch/export'] : [];
-    localStorage = await createResultStorage(fs, output, scratchDirectory, downgrade ? 24 : 2, scratchPaths, downgrade);
+    localStorage = await createResultStorage(fs, sceneOutputs ?? output, scratchDirectory,
+      downgrade ? 24 : sceneOutputs?.length ?? 2, scratchPaths, downgrade);
+    if (sceneSpecs && !localStorage) {
+      self.postMessage({ separate: true });
+      return;
+    }
     stage(downgrade ? 'plan' : 'decode');
     const argumentsJson = JSON.stringify(args);
     let response;
@@ -185,7 +209,10 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
             fs.writeFile(path, new Uint8Array());
             return fs.lookupPath(path).node;
           });
-          response = sceneScratch ? Runner.RunRevitSceneWithDirectScratch(argumentsJson) : Runner.RunIfcWithDirectScratch(argumentsJson);
+          if (sceneSpecs) response = Runner.RunRevitSceneBatch(argumentsJson);
+          else response = sceneScratch
+            ? Runner.RunRevitSceneWithDirectScratch(argumentsJson)
+            : Runner.RunIfcWithDirectScratch(argumentsJson);
         } else {
           response = Runner.RunIfcWithScratch(argumentsJson);
         }
@@ -202,7 +229,7 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
     const diagnostics = [result.output.trim(), result.diagnostics.trim()].filter(Boolean).join('\n');
     const exists = path => fs.analyzePath(path).exists;
     const stem = file.name.slice(0, -extensionOf(file.name).length);
-    if (result.exitCode !== 0 || !exists(output)) {
+    if (result.exitCode !== 0 || (!sceneSpecs && !exists(output))) {
       const lines = result.diagnostics.trim().split(/\r?\n/);
       const error = result.error || lines.find(line => /^error:/i.test(line)) || lines.at(-1);
       self.postMessage({
@@ -210,6 +237,34 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
         localized: error ? undefined : { key: 'missingOutput' },
         diagnostics,
       });
+      return;
+    }
+    if (sceneSpecs) {
+      if (!Array.isArray(result.outputErrors) || result.outputErrors.length !== sceneSpecs.length) fail('workerResult');
+      const results = [];
+      stage('download');
+      for (const [index, path] of sceneOutputs.entries()) {
+        const error = result.outputErrors[index];
+        const written = exists(path);
+        if (error || !written || !fs.stat(path).size) {
+          const key = written ? 'emptyOutput' : 'missingOutput';
+          if (written) fs.unlink(path);
+          results.push({ error, localized: error ? undefined : { key }, diagnostics });
+        } else {
+          results.push({ path, name: stem + sceneSpecs[index].suffix });
+        }
+      }
+      localStorage.close();
+      const files = await Promise.all(results.map(async item => {
+        if (!item.path) return item;
+        try {
+          const file = await localStorage.result(item.name, item.path);
+          return file ? { file, diagnostics, storedLocally: true } : { localized: { key: 'missingOutput' }, diagnostics };
+        } catch (error) {
+          return { error: error.message || undefined, localized: error.message ? undefined : { key: 'workerResult' }, diagnostics };
+        }
+      }));
+      self.postMessage({ results: files });
       return;
     }
     if (!fs.stat(output).size) fail('emptyOutput');

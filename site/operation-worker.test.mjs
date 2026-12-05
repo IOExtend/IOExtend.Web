@@ -71,10 +71,10 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
   };
   await runOperation(dotnet, {
     file, format, target: options.target, allowLoss: options.allowLoss,
-    scratchDirectory: options.scratchDirectory,
+    scratchDirectory: options.scratchDirectory, sceneFormats: options.sceneFormats,
   });
   const result = messages.at(-1);
-  if (response.exitCode !== 0) return result;
+  if (response.exitCode !== 0 || options.sceneFormats) return result;
   assert.ok(result?.file instanceof File, JSON.stringify(result));
   return slices;
 }
@@ -137,6 +137,22 @@ test('shows the kernel error when the CLI prints a report path afterward', async
   assert.equal(result.error, error);
   assert.equal(result.diagnostics, diagnostics.trim());
 });
+
+test('an older export runtime requests separate Revit exports', async t => {
+  const result = await run(t, 'model.rvt', 'glb', MiB, undefined, undefined, {
+    sceneFormats: ['glb', 'html'],
+    scratchDirectory: {},
+    onRun: () => assert.fail('The worker must let the caller retry separately'),
+  });
+  assert.deepEqual(result, { separate: true });
+});
+
+for (const sceneFormats of [['glb', 'glb'], ['glb', 'ifc']]) {
+  test(`rejects an invalid Revit scene group ${sceneFormats.join(', ')}`, async t => {
+    const result = await run(t, 'model.rvt', 'glb', MiB, undefined, undefined, { sceneFormats });
+    assert.equal(result.localized?.key, 'invalidOperation');
+  });
+}
 
 for (const allowLoss of [undefined, true, 'true']) {
   test(`requires explicit consent for downgrade omissions (${JSON.stringify(allowLoss)})`, async t => {

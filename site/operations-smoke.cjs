@@ -116,6 +116,15 @@ async function download(page, selector) {
     assert.match(ifc, /END-ISO-10303-21;\s*$/);
     console.log('RVT exports and downloads a complete IFC project with property sets.');
 
+    await select(page, 'export', rvt);
+    for (const format of ['html', 'glb', 'obj']) await page.locator(`input[value=${format}]`).check();
+    await page.getByRole('button', { name: 'Экспортировать' }).click();
+    await ready(page);
+    for (const format of ['html', 'glb', 'obj']) {
+      assert.equal(await page.locator(`#operation-downloads a[download$=".${format}"]`).count(), 1);
+    }
+    console.log('RVT produces the three selected scene formats.');
+
     await select(page, 'downgrade', downgradeSource);
     assert(await page.locator('#run-operation').isDisabled());
     const sourceVersion = page.locator('#source-version');

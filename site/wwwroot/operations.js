@@ -356,36 +356,65 @@ async function start(event) {
   showStatus(state, '');
   updateControls(state);
   const timer = setInterval(() => renderClock(job), 1000);
-  try {
-    for (const [index, format] of formats.entries()) {
-      job.index = index;
-      job.label = () => job.mode === 'downgrade' ? `Revit ${state.version} → ${state.target}` : format.title;
-      job.progress = undefined;
-      const reportProgress = update => {
-        if (update.phase !== job.progress?.phase) job.stageStarted = performance.now();
-        job.progress = update;
-        renderProgress();
-      };
-      reportProgress({ phase: 'prepare' });
-      let scratch;
-      try {
-        scratch = await createScratch('ioextend-operation', job.signal);
-        const result = await runWorker(job, {
-          file: modelFile, format: format.id, target: state.target, scratchDirectory: scratch?.directory,
-          allowLoss: job.mode === 'downgrade' && allowDowngradeOmissions.checked,
-        }, reportProgress);
-        job.signal.throwIfAborted();
-        state.results.push({ ...result, url: URL.createObjectURL(result.file),
-          reportUrl: result.report ? URL.createObjectURL(result.report) : undefined,
-          scratch: result.storedLocally ? scratch : undefined });
-        if (result.storedLocally) scratch = undefined;
-      } catch (error) {
-        if (job.signal.aborted) throw error;
-        state.results.push({ title: format.titleKey, error: error.localized ?? error.message, diagnostics: error.diagnostics });
-      } finally {
-        disposeScratch(scratch);
+
+  async function exportGroup(group, index) {
+    const format = group[0];
+    job.index = index;
+    job.label = () => job.mode === 'downgrade' ? `Revit ${state.version} → ${state.target}` : group[job.index - index].title;
+    job.progress = undefined;
+    const reportProgress = update => {
+      const nextIndex = index + (update.resultIndex ?? 0);
+      if (update.phase !== job.progress?.phase || nextIndex !== job.index) job.stageStarted = performance.now();
+      job.index = nextIndex;
+      job.progress = update;
+      renderProgress();
+    };
+    reportProgress({ phase: 'prepare' });
+    let scratch;
+    try {
+      scratch = await createScratch('ioextend-operation', job.signal);
+      if (group.length > 1 && !scratch) return false;
+      const result = await runWorker(job, {
+        file: modelFile, format: format.id, target: state.target, scratchDirectory: scratch?.directory,
+        sceneFormats: group.length > 1 ? group.map(item => item.id) : undefined,
+        allowLoss: job.mode === 'downgrade' && allowDowngradeOmissions.checked,
+      }, reportProgress);
+      job.signal.throwIfAborted();
+      if (result.separate) return false;
+      const results = result.results ?? [result];
+      if (results.length !== group.length)
+        throw Object.assign(new Error(), { localized: message('workerResult') });
+      for (const [i, item] of results.entries()) {
+        if (item.file) {
+          state.results.push({ ...item, url: URL.createObjectURL(item.file),
+            reportUrl: item.report ? URL.createObjectURL(item.report) : undefined,
+            scratch: item.storedLocally ? scratch : undefined });
+          if (item.storedLocally) scratch = undefined;
+        } else {
+          state.results.push({ title: group[i].titleKey, error: item.localized ?? item.error, diagnostics: item.diagnostics });
+        }
       }
-      if (mode === job.mode) renderResults(state);
+    } catch (error) {
+      if (job.signal.aborted) throw error;
+      if (group.length > 1 && error.localized?.key === 'operationMemory') return false;
+      for (const item of group)
+        state.results.push({ title: item.titleKey, error: error.localized ?? error.message, diagnostics: error.diagnostics });
+    } finally {
+      disposeScratch(scratch);
+    }
+    if (mode === job.mode) renderResults(state);
+    return true;
+  }
+
+  try {
+    for (let index = 0; index < formats.length;) {
+      let end = index + 1;
+      if (formats[index].tool === 'RevitScene')
+        while (formats[end]?.tool === 'RevitScene') end++;
+      const group = formats.slice(index, end);
+      if (!(await exportGroup(group, index)))
+        for (const [offset, format] of group.entries()) await exportGroup([format], index + offset);
+      index = end;
     }
     const completed = state.results.filter(result => result.file).length;
     showStatus(state, completed === formats.length ? message('done')

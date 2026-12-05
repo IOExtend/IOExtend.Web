@@ -100,7 +100,8 @@ export async function createResultStorage(fs, output, directory, slotsNeeded, sc
 
   const slots = [];
   const mapped = new WeakMap();
-  const temporaryPrefix = '/result/.' + output.split('/').at(-1) + '.';
+  const outputs = Array.isArray(output) ? output : [output];
+  const temporaryPrefixes = outputs.map(path => '/result/.' + path.split('/').at(-1) + '.');
   const { mknod, unlink } = fs;
   let closed = false;
   function close() {
@@ -131,8 +132,8 @@ export async function createResultStorage(fs, output, directory, slotsNeeded, sc
     const node = mknod.call(this, path, mode, ...args);
     // Revit names temporary files after the result. NwcIO uses an independent name.
     const isTemporary = path.endsWith('.tmp') &&
-      (path.startsWith(temporaryPrefix) || /^\/result\/nwcio-[0-9a-f]{32}\.tmp$/.test(path));
-    if (!fs.isFile(mode) || (path !== output && !isTemporary && !scratchPaths.includes(path))) return node;
+      (temporaryPrefixes.some(prefix => path.startsWith(prefix)) || /^\/result\/nwcio-[0-9a-f]{32}\.tmp$/.test(path));
+    if (!fs.isFile(mode) || (!outputs.includes(path) && !isTemporary && !scratchPaths.includes(path))) return node;
     const slot = slots.find(item => !item.used);
     if (!slot) return node;
     slot.used = true;
@@ -180,8 +181,8 @@ export async function createResultStorage(fs, output, directory, slotsNeeded, sc
 
   return {
     close,
-    async result(name) {
-      const node = fs.lookupPath(output).node;
+    async result(name, path = outputs[0]) {
+      const node = fs.lookupPath(path).node;
       const slot = mapped.get(node);
       if (!slot) return;
       close();

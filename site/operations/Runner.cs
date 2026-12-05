@@ -56,6 +56,19 @@ internal static partial class Runner
 
     [JSExport]
     internal static string RunRevitSceneWithDirectScratch(string arguments) => Run("RevitScene", arguments, ifcScratch: false, directScratch: true);
+
+    [JSExport]
+    internal static string RunRevitSceneBatch(string arguments)
+    {
+        try
+        {
+            var args = JsonSerializer.Deserialize<string[]>(arguments);
+            if (args is not { Length: 3 or 4 } || args.Skip(1).Distinct().Count() != args.Length - 1)
+                throw new ArgumentException("Не заданы пути к файлам.");
+            return ExportScene("RevitScene", args, directScratch: true, batch: true);
+        }
+        catch (Exception error) { return Failure(error, "", ""); }
+    }
 #endif
 
     private static string Run(string tool, string arguments, bool ifcScratch, bool directScratch)
@@ -157,13 +170,14 @@ internal static partial class Runner
         [JSMarshalAs<JSType.Number>] long completed, [JSMarshalAs<JSType.Number>] long total);
 
 #if MODEL_EXPORT
-    private static string ExportScene(string tool, string[] args, bool directScratch)
+    private static string ExportScene(string tool, string[] args, bool directScratch, bool batch = false)
     {
-        if (args is not [var input, var output]) throw new ArgumentException("Не заданы пути к файлам.");
+        if (!batch && args.Length != 2) throw new ArgumentException("Не заданы пути к файлам.");
+        string input = args[0];
         if (tool == "NwcScene")
         {
             var nwc = NwcSceneReader.Read(input);
-            return WriteScene(nwc.Document, nwc.Diagnostics, output);
+            return WriteSceneResults(nwc.Document, nwc.Diagnostics, args, batch);
         }
         var options = new RvtSceneOptions
         {
@@ -190,21 +204,41 @@ internal static partial class Runner
             using var source = File.OpenRead(input);
             using var archive = new BrowserScratchStream(triangles: true);
             var scene = RvtSceneReader.ReadStream(source, options, archive);
-            string response = WriteScene(scene.Document, scene.Diagnostics, output);
+            string response = WriteSceneResults(scene.Document, scene.Diagnostics, args, batch);
             ReportTiming("OPFS scene export");
             return response;
         }
 #endif
         var result = RvtSceneReader.Read(input, options);
-        return WriteScene(result.Document, result.Diagnostics, output);
+        return WriteSceneResults(result.Document, result.Diagnostics, args, batch);
     }
 
-    private static string WriteScene(SceneDocument document, IReadOnlyList<SceneDiagnostic> warnings, string output)
+    private static string WriteSceneResults(SceneDocument document, IReadOnlyList<SceneDiagnostic> warnings,
+        string[] args, bool batch)
     {
-        var error = warnings.FirstOrDefault(item => item.Severity == SceneSeverity.Error);
-        if (error is not null) throw new InvalidDataException(error.Message);
+        var sceneError = warnings.FirstOrDefault(item => item.Severity == SceneSeverity.Error);
+        if (sceneError is not null) throw new InvalidDataException(sceneError.Message);
         if (document.Instances.Count == 0) throw new InvalidDataException("The model has no geometry to export.");
-        ReportProgress("encode", 0, 0);
+        var diagnostics = string.Join("\n", warnings.Take(30).Select(item => item.Message));
+        if (!batch)
+        {
+            ReportProgress("encode", 0, 0);
+            WriteScene(document, args[1]);
+            return JsonSerializer.Serialize(new { exitCode = 0, diagnostics, output = "" });
+        }
+
+        var outputErrors = new string?[args.Length - 1];
+        for (int i = 0; i < outputErrors.Length; i++)
+        {
+            ReportProgress("encode", i, outputErrors.Length);
+            try { WriteScene(document, args[i + 1]); }
+            catch (Exception error) { outputErrors[i] = error.GetBaseException().Message; }
+        }
+        return JsonSerializer.Serialize(new { exitCode = 0, diagnostics, output = "", outputErrors });
+    }
+
+    private static void WriteScene(SceneDocument document, string output)
+    {
         using var stream = File.Create(output);
         switch (Path.GetExtension(output))
         {
@@ -220,8 +254,6 @@ internal static partial class Runner
             default:
                 throw new ArgumentException("Неизвестный формат экспорта.");
         }
-        var diagnostics = string.Join("\n", warnings.Take(30).Select(item => item.Message));
-        return JsonSerializer.Serialize(new { exitCode = 0, diagnostics, output = "" });
     }
 
     private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>

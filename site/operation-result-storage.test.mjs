@@ -162,3 +162,26 @@ test('an unavailable OPFS handle closes the earlier handles before falling back'
   assert.equal(fs.mknod, original);
   assert.deepEqual(handles.map(file => file.closeCount), [1]);
 });
+
+test('one OPFS directory retains three independent scene exports', async t => {
+  const { fs, directory, handles } = fakeStorage(t);
+  const paths = ['.html', '.glb', '.obj'].map(suffix => '/result/model' + suffix);
+  const scratch = '/scratch/export';
+  const storage = await createResultStorage(fs, paths, directory, paths.length, [scratch]);
+  const temporary = fs.mknod(scratch, 1);
+  temporary.stream_ops.write(null, Uint8Array.of(9), 0, 1, 0);
+  const results = paths.map((path, index) => {
+    const node = fs.mknod(path, 1);
+    const bytes = Uint8Array.of(index + 1, index + 2, index + 3);
+    node.stream_ops.write(null, bytes, 0, bytes.length, 0);
+    return bytes;
+  });
+  fs.unlink(scratch);
+  storage.close();
+  for (const [index, path] of paths.entries()) {
+    const file = await storage.result(path.split('/').at(-1), path);
+    assert.deepEqual(new Uint8Array(await file.arrayBuffer()), results[index]);
+  }
+  assert.deepEqual(handles.map(file => file.size), [0, 3, 3, 3]);
+  assert.deepEqual(handles.map(file => file.closeCount), [1, 1, 1, 1]);
+});
