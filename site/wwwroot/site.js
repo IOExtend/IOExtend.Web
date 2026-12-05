@@ -1,6 +1,8 @@
 import { formatNumber, lang, localize, message, setupLanguage, t } from './i18n.js';
+import { extensionOf, isRevit } from './formats.js';
 import { isModelSelectionLocked, selectModelFile } from './operations.js';
 import * as readerProfile from './reader-profile.js';
+import { cleanAbandonedScratch, createScratch, disposeScratch } from './scratch-directory.js';
 
 const { fallbackReader, fastReader, threaded } = readerProfile;
 
@@ -24,6 +26,10 @@ const fastOpenIdleTimeout = 25_000;
 const fastReaderMaxBytes = 50 * 1024 * 1024;
 const fastReaderSupported = fastReader && navigator.deviceMemory >= 8 && navigator.hardwareConcurrency >= 5;
 const useViewerIsolation = threaded || fastReaderSupported;
+
+function canPreview(file) {
+  return isRevit(file.name) || extensionOf(file.name) === '.nwc';
+}
 
 function canUseFastReader(file) {
   return fastReaderSupported && /\.rvt$/i.test(file.name) && file.size <= fastReaderMaxBytes &&
@@ -103,52 +109,6 @@ function showProgress(open, { percent, key, completed, total, level, label }) {
   });
 }
 
-async function removeScratch(name) {
-  try {
-    const directory = await navigator.storage.getDirectory();
-    for (;;) {
-      try {
-        await directory.removeEntry(name, { recursive: true });
-        return;
-      } catch (error) {
-        if (error.name === 'NotFoundError') return;
-        // Terminating the worker and releasing its sync file handle are asynchronous.
-        if (error.name !== 'NoModificationAllowedError') throw error;
-        await new Promise(resolve => setTimeout(resolve, 250));
-      }
-    }
-  } catch (error) {
-    console.warn('Не удалось удалить временные данные модели.', error);
-  }
-}
-
-function holdScratchLease(name) {
-  if (!navigator.locks) return Promise.resolve(undefined);
-  return new Promise((resolve, reject) => {
-    navigator.locks.request(name, () => new Promise(release => resolve(release))).catch(reject);
-  });
-}
-
-async function disposeScratch(scratch) {
-  if (!scratch) return;
-  try { await removeScratch(scratch.name); }
-  finally { scratch.release?.(); }
-}
-
-async function cleanAbandonedScratch() {
-  if (!navigator.locks || !navigator.storage?.getDirectory) return;
-  try {
-    const directory = await navigator.storage.getDirectory();
-    for await (const name of directory.keys()) {
-      if (!/^ioviewer-open-[a-f0-9-]{36}\.tmp$/.test(name)) continue;
-      await navigator.locks.request(name, { ifAvailable: true }, lease => lease && removeScratch(name));
-    }
-  } catch (error) {
-    if (!['SecurityError', 'NotAllowedError', 'NotSupportedError'].includes(error.name))
-      console.warn('Не удалось очистить временные данные модели.', error);
-  }
-}
-
 function runWorker(open, path, data, startupTimeout, idleTimeout) {
   const { signal } = open.controller;
   signal.throwIfAborted();
@@ -203,17 +163,9 @@ function runWorker(open, path, data, startupTimeout, idleTimeout) {
 }
 
 async function prepareScratch(open) {
-  if (!/\.rvt$/i.test(open.file.name) || !globalThis.crypto?.randomUUID || !navigator.storage?.getDirectory) return;
-  const name = `ioviewer-open-${crypto.randomUUID()}.tmp`;
-  open.scratch = { name };
-  try {
-    open.scratch.release = await holdScratchLease(name);
-    const directory = await navigator.storage.getDirectory();
-    open.controller.signal.throwIfAborted();
-    return await directory.getDirectoryHandle(name, { create: true });
-  } catch (error) {
-    if (!['SecurityError', 'NotAllowedError', 'NotSupportedError'].includes(error.name)) throw error;
-  }
+  if (!isRevit(open.file.name)) return;
+  open.scratch = await createScratch('ioviewer-open', open.controller.signal);
+  return open.scratch?.directory;
 }
 
 function setViewerSource(frame, source) {
@@ -277,7 +229,7 @@ function stageFrame(open, files, deadline) {
 
 function selectViewerFile(file) {
   if (!(file instanceof File) || opening || isModelSelectionLocked()) return;
-  if (!/\.(rvt|nwc)$/i.test(file.name)) {
+  if (!canPreview(file)) {
     showStatus(message('chooseRvtNwc'), true);
     return;
   }
@@ -291,8 +243,7 @@ function selectViewerFile(file) {
 
 async function openFile(file) {
   const started = performance.now();
-  const canPreview = /\.(rvt|nwc)$/i.test(file.name);
-  if (!canPreview) {
+  if (!canPreview(file)) {
     viewer.hidden = modelBar.hidden = true;
     dropArea.hidden = false;
     viewer.removeAttribute('src');

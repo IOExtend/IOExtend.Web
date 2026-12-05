@@ -1,4 +1,4 @@
-import { buildLocalMeshPackage } from './paged-storage.js';
+import * as meshStorage from './paged-storage.js';
 
 self.onmessage = async ({ data: { scratchDirectory, triangles, inlineViewer } }) => {
   try {
@@ -13,7 +13,7 @@ self.onmessage = async ({ data: { scratchDirectory, triangles, inlineViewer } })
     const source = await scratchDirectory.getFileHandle('partitions');
     const pages = await scratchDirectory.getDirectoryHandle('pages', { create: true });
     let lastUpdate = -Infinity;
-    const manifest = await buildLocalMeshPackage(await source.getFile(), pages, true, ({ phase, completed, total, level }) => {
+    function progress({ phase, completed, total, level }) {
       const now = performance.now();
       if (completed > 0 && completed < total && now - lastUpdate < 500) return;
       lastUpdate = now;
@@ -34,7 +34,11 @@ self.onmessage = async ({ data: { scratchDirectory, triangles, inlineViewer } })
           return;
       }
       self.postMessage({ progress: { percent, key, completed, total, level } });
-    });
+    }
+    const manifest = typeof meshStorage.buildLocalMeshPackageFromHandle === 'function'
+      ? await meshStorage.buildLocalMeshPackageFromHandle(
+        source, pages, true, progress, new URL('./mesh-overview-worker.js', import.meta.url))
+      : await meshStorage.buildLocalMeshPackage(await source.getFile(), pages, true, progress);
     if (manifest.triangles !== triangles)
       throw new Error('view.badTriangles');
     await scratchDirectory.removeEntry('partitions');

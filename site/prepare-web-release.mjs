@@ -18,7 +18,7 @@ const template = await readFile(new URL('./wwwroot/index.html', import.meta.url)
 const entries = [
   'site.css', 'operations.css', 'site.js', 'operations.js', 'i18n.js', 'locale.js', 'translations.js',
   'formats.js', 'reader.js', 'reader-host.js', 'reader-profile.js', 'reader-scratch.js', 'viewer-theme.js',
-  'export-worker.js', 'downgrade-worker.js', 'operation-worker.js',
+  'export-worker.js', 'downgrade-worker.js', 'operation-worker.js', 'operation-result-storage.js', 'scratch-directory.js',
   'revit-versions.js', ...downgradeProfiles.map(year => `profiles/${year}.rvt`),
   'brand/avatar.png', 'brand/banner.png', 'brand/voxel-building.png',
 ];
@@ -31,7 +31,14 @@ const optional = await Promise.all(paged.map(file => readFile(join(root, file)).
 })));
 if (optional.some((bytes, i) => i > 0 && Boolean(bytes) !== Boolean(optional[1])))
   throw new Error('The paged viewer and its storage module must be published together.');
-if (optional[1]) entries.push(...paged);
+if (optional[1]) {
+  entries.push(...paged);
+  const overviewWorker = 'mesh-overview-worker.js';
+  if (await readFile(join(root, overviewWorker)).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  })) entries.push(overviewWorker);
+}
 
 const runtimeImports = {
   'reader.js': './_framework/dotnet.js',

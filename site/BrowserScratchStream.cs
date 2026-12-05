@@ -72,6 +72,13 @@ internal sealed partial class BrowserScratchStream(bool triangles = false) : Str
     public override void Flush() { }
     public override void SetLength(long value) => throw new NotSupportedException();
 
+#if MODEL_EXPORT
+    private int Transfer(long offset, int address, int count, bool writing) =>
+        TransferScratch(triangles ? 1 : 0, offset, address, count, writing);
+
+    [JSImport("scratchTransfer", "operation")]
+    private static partial int TransferScratch(int slot, [JSMarshalAs<JSType.Number>] long offset, int address, int count, bool writing);
+#else
     private int Transfer(long offset, int address, int count, bool writing) => triangles
         ? TransferTriangles(offset, address, count, writing)
         : TransferPartitions(offset, address, count, writing);
@@ -81,4 +88,5 @@ internal sealed partial class BrowserScratchStream(bool triangles = false) : Str
 
     [JSImport("triangleTransfer", "viewer")]
     private static partial int TransferTriangles([JSMarshalAs<JSType.Number>] long offset, int address, int count, bool writing);
+#endif
 }

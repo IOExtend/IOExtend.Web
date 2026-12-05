@@ -84,9 +84,10 @@ self.onmessage = async ({ data }) => {
   try {
     const isRvt = /\.rvt$/i.test(file.name);
     if (parallel && isRvt && crossOriginIsolated) decoders = parallel.createDecoders(dotnet);
+    const revit = /\.(?:rvt|rfa)$/i.test(file.name);
     if (scratchDirectory && globalThis.FileSystemFileHandle?.prototype.createSyncAccessHandle) {
       try {
-        const budget = isRvt && pooledGc ? { available: scratchCacheBytes } : null;
+        const budget = revit && pooledGc ? { available: scratchCacheBytes } : null;
         for (const name of ['partitions', 'triangles']) {
           const handle = await scratchDirectory.getFileHandle(name, { create: true });
           scratch.push(bufferScratchFile(await handle.createSyncAccessHandle(), budget));
@@ -101,7 +102,7 @@ self.onmessage = async ({ data }) => {
     let triangles = 0;
     let html;
     let failure;
-    const inputWindowSize = (isRvt ? 512 : 64) * 1024;
+    const inputWindowSize = (revit ? 4096 : 64) * 1024;
     const inputWindowCount = inputCacheBytes / inputWindowSize;
     const inputWindows = new Map();
     let totalInputBytes = 0;
@@ -117,7 +118,7 @@ self.onmessage = async ({ data }) => {
       dotnet.withRuntimeOptions(['--no-jiterpreter-traces-enabled']);
     }
     // Mono's WebAssembly heap cannot shrink. Collect temporary RVT decode data before growing it.
-    const runtime = isRvt
+    const runtime = revit
       ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', rvtGcParams)
       : dotnet;
     const { getAssemblyExports, getConfig, localHeapViewU8, Module, setModuleImports } = await runtime.create();

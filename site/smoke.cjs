@@ -5,8 +5,8 @@ const { tmpdir } = require('node:os');
 const { basename, join, resolve, sep } = require('node:path');
 const { chromium } = require('playwright');
 
-const [url, rvtPath, nwcPath] = process.argv.slice(2);
-assert(url && rvtPath && nwcPath, 'Usage: node smoke.cjs <preview-url> <rvt> <nwc>');
+const [url, rvtPath, nwcPath, rfaPath] = process.argv.slice(2);
+assert(url && rvtPath && nwcPath, 'Usage: node smoke.cjs <preview-url> <rvt> <nwc> [rfa]');
 const partitionScratch = process.env.IOEXTEND_RVT_PARTITION_SCRATCH !== '0';
 const requireThreads = process.env.IOEXTEND_REQUIRE_THREADS === '1';
 
@@ -88,14 +88,21 @@ async function drop(target, files) {
 
     assert(await progress.isHidden(), 'Progress is hidden before opening a file');
     await drop(page, [{ name: 'unsupported.ifc', bytes: 'AQ==' }]);
-    await status.getByText('Выберите файл RVT или NWC.').waitFor();
+    await status.getByText('Выберите файл RVT, RFA или NWC.').waitFor();
     await drop(page, [{ name: 'empty.rvt', bytes: '' }]);
     await status.getByText('Размер файла', { exact: false }).waitFor();
     await drop(page, [{ name: 'invalid.rvt', bytes: 'AQID' }]);
     await status.getByText('Не удалось открыть модель.', { exact: false }).waitFor({ timeout: 60000 });
     assert(await progress.isHidden(), 'Progress disappears on failure');
 
-    for (const [name, path] of [['example.nwc', nwcPath], [basename(rvtPath), rvtPath]]) {
+    const models = [['example.nwc', nwcPath]];
+    if (rfaPath) {
+      assert((await page.locator('#file-input').getAttribute('accept')).split(',').includes('.rfa'));
+      models.push([basename(rfaPath), rfaPath]);
+    }
+    models.push([basename(rvtPath), rvtPath]);
+    for (const [name, path] of models) {
+      const revit = /\.(?:rvt|rfa)$/i.test(name);
       const started = performance.now();
       memoryUpdates.length = 0;
       sharedHeapSeen = false;
@@ -137,6 +144,7 @@ async function drop(target, files) {
           .find(([, value]) => typeof value === 'string' && value.trim());
         if (entry) view.selection.set([index]);
         return { pages: manifest.pages.length, triangles: manifest.triangles,
+          hasOverview: manifest.pages.some(page => page.children.length > 0),
           elements: manifest.elements.length, entry,
           propertyMatches: property?.id === manifest.elements[index]?.id && index >= 0 };
       });
@@ -160,34 +168,35 @@ async function drop(target, files) {
             'Собираем свойства элементов', 'Собираем модель', 'Связываем элементы и типы'])
             assert(updates.some(update => update.status.includes(stage)), `RVT reports the opening stage "${stage}"`);
         }
-        if (process.env.IOEXTEND_REQUIRE_PAGED === '1') {
-          assert(paged?.pages > 0 && paged.triangles > 0 && paged.propertyMatches, 'RVT shows local pages and element properties');
-          assert.equal(paged.elements, sceneMetrics.elements, 'The page manifest includes every scene element');
-          assert(paged.entry, 'The loaded element has a visible property value');
-          await frame.waitForFunction(([key, value]) => {
-            const panel = document.querySelector('#ioviewer-properties');
-            return !panel?.hidden && [...panel.querySelectorAll('tr')].some(row =>
-              row.querySelector('th')?.textContent === key && row.querySelector('td')?.textContent === value);
-          }, paged.entry);
-          await frame.waitForFunction(() => {
-            const { draws, triangles } = window.__ioviewerMeshLod.stats();
-            return draws > 0 && triangles > 0;
-          });
-          const number = new Intl.NumberFormat('ru-RU');
-          const triangleCount = number.format(paged.triangles);
-          const elementCount = number.format(paged.elements);
-          assert(updates.some(update => update.status.includes(
-            `Собираем страницы · ${triangleCount} из ${triangleCount} треугольников`)), 'RVT reports all triangles written to pages');
-          assert(updates.some(update => /Готовим обзор · уровень \d+ · .* из .* страниц/.test(update.status)), 'RVT reports overview progress');
-          assert(updates.some(update => update.status.includes(
-            `Готовим свойства элементов · ${elementCount} из ${elementCount}`)), 'RVT reports all elements processed for properties');
-          assert(updates.some(update => /Открываем просмотр · .* страниц/.test(update.status)), 'RVT reports the number of pages');
-          assert.deepEqual(await page.evaluate(() => window.stagedViewers), [
-            { visibility: 'visible', position: 'fixed', opacity: '0', inert: true }
-          ], 'The sandboxed renderer can draw while the model is opening');
-          assert.equal(await page.locator('#viewer').evaluate(node => node.inert), false,
-            'The viewer accepts interactions after the first frame');
-        }
+      }
+      if (revit && process.env.IOEXTEND_REQUIRE_PAGED === '1') {
+        assert(paged?.pages > 0 && paged.triangles > 0 && paged.propertyMatches, 'The Revit file shows local pages and element properties');
+        assert.equal(paged.elements, sceneMetrics.elements, 'The page manifest includes every scene element');
+        assert(paged.entry, 'The loaded element has a visible property value');
+        await frame.waitForFunction(([key, value]) => {
+          const panel = document.querySelector('#ioviewer-properties');
+          return !panel?.hidden && [...panel.querySelectorAll('tr')].some(row =>
+            row.querySelector('th')?.textContent === key && row.querySelector('td')?.textContent === value);
+        }, paged.entry);
+        await frame.waitForFunction(() => {
+          const { draws, triangles } = window.__ioviewerMeshLod.stats();
+          return draws > 0 && triangles > 0;
+        });
+        const number = new Intl.NumberFormat('ru-RU');
+        const triangleCount = number.format(paged.triangles);
+        const elementCount = number.format(paged.elements);
+        assert(updates.some(update => update.status.includes(
+          `Собираем страницы · ${triangleCount} из ${triangleCount} треугольников`)), 'Revit reports all triangles written to pages');
+        if (paged.hasOverview)
+          assert(updates.some(update => /Готовим обзор · уровень \d+ · .* из .* страниц/.test(update.status)), 'Revit reports overview progress');
+        assert(updates.some(update => update.status.includes(
+          `Готовим свойства элементов · ${elementCount} из ${elementCount}`)), 'Revit reports all elements processed for properties');
+        assert(updates.some(update => /Открываем просмотр · .* страниц/.test(update.status)), 'Revit reports the number of pages');
+        assert.deepEqual(await page.evaluate(() => window.stagedViewers), [
+          { visibility: 'visible', position: 'fixed', opacity: '0', inert: true }
+        ], 'The sandboxed renderer can draw while the model is opening');
+        assert.equal(await page.locator('#viewer').evaluate(node => node.inert), false,
+          'The viewer accepts interactions after the first frame');
       }
       const instances = paged ? sceneMetrics?.instances
         : await viewer.locator('#ioviewer-meta').textContent().then(text => JSON.parse(text).instances.count);
@@ -195,11 +204,11 @@ async function drop(target, files) {
       assert(memoryUpdates.some(update => update.totalInputBytes > 0), 'Viewer reads the source file by range');
       if (requireThreads)
         assert(sharedHeapSeen, 'Viewer opens the model with shared WebAssembly memory');
-      const windowBytes = (/\.rvt$/i.test(name) ? 512 : 64) * 1024;
+      const windowBytes = (revit ? 4096 : 64) * 1024;
       assert.equal(Math.max(...memoryUpdates.map(update => update.maxWindowBytes)),
         Math.min(windowBytes, memoryUpdates[0].fileBytes), 'The reader uses bounded input windows');
-      if (paged && name.endsWith('.rvt') && partitionScratch) {
-        assert(partitionRelease?.partitionBytes > 0, 'The RVT partition scratch was released');
+      if (paged && revit && partitionScratch) {
+        assert(partitionRelease?.partitionBytes > 0, 'The Revit partition scratch was released');
         assert(partitionRelease.beforeScene, 'Partition scratch is released before the scene is ready');
       }
       assert(await viewer.locator('#ioviewer-message').isHidden(), 'Viewer reported a WebGL or model error');
@@ -223,7 +232,7 @@ async function drop(target, files) {
     assert(await loadedViewer.evaluate(node => node === document.getElementById('viewer')));
     const loadedFrame = await loadedViewer.contentFrame();
     await drop(loadedFrame, [{ name: 'unsupported.ifc', bytes: 'AQ==' }]);
-    await status.getByText('Выберите файл RVT или NWC.').waitFor();
+    await status.getByText('Выберите файл RVT, RFA или NWC.').waitFor();
     const bytes = (await readFile(nwcPath)).toString('base64');
     await drop(loadedFrame, [{ name: 'replacement.nwc', bytes }]);
     await page.locator('#model-name').getByText('replacement.nwc').waitFor({ timeout: 60000 });

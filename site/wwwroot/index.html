@@ -47,7 +47,7 @@
       <div class="drop-content">
         <h1 data-i18n="drop">Перетащите модель</h1>
         <ul class="viewer-formats" aria-label="Поддерживаемые форматы" data-i18n="supported" data-i18n-attr="aria-label">
-          <li><code>.rvt</code> Revit</li>
+          <li><code>.rvt</code> <code>.rfa</code> Revit</li>
           <li><code>.nwc</code> Navisworks</li>
         </ul>
         <button id="open-file" type="button" data-i18n="chooseFile">Выбрать файл</button>
@@ -60,7 +60,7 @@
       <button id="replace-file" type="button" data-i18n="replaceModel">Открыть другую модель</button>
     </div>
     <iframe id="viewer" class="viewer-frame" title="3D-просмотр модели" data-i18n="viewerTitle" data-i18n-attr="title" sandbox="allow-scripts" hidden></iframe>
-    <input id="file-input" type="file" accept=".rvt,.nwc" hidden>
+    <input id="file-input" type="file" accept=".rvt,.rfa,.nwc" hidden>
   </section>
   <section id="operations" aria-labelledby="operation-title" hidden>
     <div class="operation-heading">

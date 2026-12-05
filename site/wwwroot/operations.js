@@ -1,6 +1,7 @@
 import { exportFormats, extensionOf } from './formats.js';
 import { targetReleases } from './revit-versions.js';
 import { formatNumber, hasTranslation, localize, message, t } from './i18n.js';
+import { createScratch, disposeScratch } from './scratch-directory.js';
 
 const byId = id => document.getElementById(id);
 const app = byId('app');
@@ -120,6 +121,7 @@ function clearResults(state) {
   for (const result of state.results) {
     if (result.url) URL.revokeObjectURL(result.url);
     if (result.reportUrl) URL.revokeObjectURL(result.reportUrl);
+    disposeScratch(result.scratch);
   }
   state.results = [];
 }
@@ -362,13 +364,22 @@ async function start(event) {
         renderProgress();
       };
       reportProgress({ phase: 'prepare' });
+      let scratch;
       try {
-        const result = await runWorker(job, { file: modelFile, format: format.id, target: state.target }, reportProgress);
+        scratch = await createScratch('ioextend-operation', job.signal);
+        const result = await runWorker(job, {
+          file: modelFile, format: format.id, target: state.target, scratchDirectory: scratch?.directory,
+        }, reportProgress);
+        job.signal.throwIfAborted();
         state.results.push({ ...result, url: URL.createObjectURL(result.file),
-          reportUrl: result.report ? URL.createObjectURL(result.report) : undefined });
+          reportUrl: result.report ? URL.createObjectURL(result.report) : undefined,
+          scratch: result.storedLocally ? scratch : undefined });
+        if (result.storedLocally) scratch = undefined;
       } catch (error) {
         if (job.signal.aborted) throw error;
         state.results.push({ title: format.titleKey, error: error.localized ?? error.message, diagnostics: error.diagnostics });
+      } finally {
+        disposeScratch(scratch);
       }
       if (mode === job.mode) renderResults(state);
     }

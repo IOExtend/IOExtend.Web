@@ -62,12 +62,13 @@ internal static partial class Program
             throw new InvalidDataException("emptyFile");
 
         string extension = Path.GetExtension(name).ToLowerInvariant();
+        bool revit = extension is ".rvt" or ".rfa";
         using var stream = new BrowserFileStream(length);
-        using var triangleScratch = extension == ".rvt" && useScratch
+        using var triangleScratch = revit && useScratch
             ? new BufferedStream(new BrowserScratchStream(triangles: true), 64 * 1024) : null;
         var (scene, diagnostics) = extension switch
         {
-            ".rvt" => ReadRvt(stream, name, triangleScratch),
+            ".rvt" or ".rfa" => ReadRvt(stream, name, triangleScratch),
 #if !FAST_RVT_READER
             ".nwc" => ReadNwc(stream, name),
 #endif
@@ -125,6 +126,7 @@ internal static partial class Program
             ModelKey = name,
             ReadProgress = new InlineProgress<RvtReadProgress>(ReportRvtProgress),
 #if RVT_PARTITION_SCRATCH
+            ReadSourceSceneGeometry = Path.GetExtension(name).Equals(".rfa", StringComparison.OrdinalIgnoreCase),
             MeshProgress = new InlineProgress<(int Completed, int Total)>(update =>
             {
                 // The reader has disposed its partition stream before mesh extraction starts.

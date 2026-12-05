@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)] [string] $RvtIOProgressSource,
     [Parameter(Mandatory)] [string] $NwcIOSource,
     [Parameter(Mandatory)] [string] $DowngradeSource,
-    [switch] $ExportLargeHeap,
+    [Alias('ExportLargeHeap')] [switch] $LargeHeap,
     [string] $IOViewerSource,
     [bool] $RvtIOPartitionScratch = $true
 )
@@ -31,12 +31,13 @@ Publish-Tool 'model-export' @(
     "-p:RvtIOProgressSource=$((Resolve-Path -LiteralPath $RvtIOProgressSource).Path)"
     "-p:NwcIOSource=$((Resolve-Path -LiteralPath $NwcIOSource).Path)"
     "-p:CustomAfterMicrosoftCommonTargets=$(Join-Path $PSScriptRoot 'compat/BrowserRvt.targets')"
-    "-p:IOExtendLargeExportHeap=$($ExportLargeHeap.IsPresent.ToString().ToLowerInvariant())"
+    "-p:IOExtendLargeOperationHeap=$($LargeHeap.IsPresent.ToString().ToLowerInvariant())"
     "-p:RvtIOPartitionScratch=$($RvtIOPartitionScratch.ToString().ToLowerInvariant())"
     if ($IOViewerSource) { "-p:IOViewerSource=$((Resolve-Path -LiteralPath $IOViewerSource).Path)" }
 )
 Publish-Tool 'revit-downgrade' @(
     "-p:DowngradeSource=$((Resolve-Path -LiteralPath $DowngradeSource).Path)"
+    "-p:IOExtendLargeOperationHeap=$($LargeHeap.IsPresent.ToString().ToLowerInvariant())"
 )
 
 node (Join-Path $PSScriptRoot '../prepare-web-release.mjs') $siteRoot

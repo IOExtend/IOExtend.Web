@@ -45,7 +45,17 @@ internal static partial class Runner
 #endif
 
     [JSExport]
-    internal static string Run(string tool, string arguments)
+    internal static string Run(string tool, string arguments) => Run(tool, arguments, ifcScratch: false, directScratch: false);
+
+#if MODEL_EXPORT && RVT_PARTITION_SCRATCH
+    [JSExport]
+    internal static string RunIfcWithScratch(string arguments) => Run("RvtIO.Cli", arguments, ifcScratch: true, directScratch: false);
+
+    [JSExport]
+    internal static string RunIfcWithDirectScratch(string arguments) => Run("RvtIO.Cli", arguments, ifcScratch: true, directScratch: true);
+#endif
+
+    private static string Run(string tool, string arguments, bool ifcScratch, bool directScratch)
     {
         string[] args = JsonSerializer.Deserialize<string[]>(arguments) ?? throw new ArgumentException("Не заданы аргументы.");
 #if MODEL_EXPORT
@@ -68,6 +78,25 @@ internal static partial class Runner
             Console.SetOut(output);
             Console.SetError(errors);
             int exitCode;
+#if MODEL_EXPORT && RVT_PARTITION_SCRATCH
+            if (ifcScratch)
+            {
+                var run = assembly.EntryPoint!.DeclaringType!.GetMethod("RunIfcWithScratch", BindingFlags.Static | BindingFlags.NonPublic)
+                    ?? throw new InvalidOperationException("Не найден обработчик экспорта IFC с временным хранилищем.");
+                using var archive = directScratch ? (Stream)new BrowserScratchStream(triangles: true) : OpenScratch("/scratch/export");
+                Func<Stream> partitions = directScratch ? () => new BrowserScratchStream() : () => OpenScratch("/scratch/partitions");
+                ReportTiming($"IFC processors: {Environment.ProcessorCount}");
+                var progress = new InlineProgress<RvtReadProgress>(update =>
+                {
+                    if (update.GeometryBlocks is { } blocks)
+                        ReportProgress("geometry-blocks", blocks.Completed, blocks.Total);
+                    else
+                        ReportProgress(update.Phase, update.Completed, update.Total);
+                });
+                exitCode = (int)run.Invoke(null, [args, partitions, archive, progress])!;
+            }
+            else
+#endif
             if (tool == "NwcIO.Cli" && Array.IndexOf(args, "-") >= 0)
             {
                 var run = assembly.EntryPoint!.DeclaringType!.GetMethod("Run", BindingFlags.Static | BindingFlags.NonPublic);
@@ -92,6 +121,10 @@ internal static partial class Runner
         }
     }
 
+#if MODEL_EXPORT && RVT_PARTITION_SCRATCH
+    private static FileStream OpenScratch(string path) => new(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 64 * 1024);
+#endif
+
     private static string Failure(Exception error, string output, string diagnostics) =>
         JsonSerializer.Serialize(new { exitCode = 1, output, diagnostics, error = error.GetBaseException().Message });
 
@@ -100,7 +133,12 @@ internal static partial class Runner
         // RvtIO.Cli reports this timing after the reader has returned.
         if (line?.StartsWith("Timing: read ", StringComparison.Ordinal) == true)
             ReportProgress("encode", 0, 0);
+        if (line?.StartsWith("Timing: ", StringComparison.Ordinal) == true)
+            ReportTiming(line);
     }
+
+    [JSImport("reportTiming", "operation")]
+    private static partial void ReportTiming(string detail);
 
     private static void ReportDowngradeLine(string? line)
     {

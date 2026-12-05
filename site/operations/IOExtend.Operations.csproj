@@ -10,12 +10,28 @@
     <!-- CLI references run as assemblies inside the browser runtime. -->
     <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(IOExtendLargeExportHeap)' == 'true' and '$(DowngradeSource)' == ''">
+  <PropertyGroup Condition="'$(IOExtendLargeOperationHeap)' == 'true' or ('$(IOExtendLargeExportHeap)' == 'true' and '$(DowngradeSource)' == '')">
     <TargetFramework>net11.0</TargetFramework>
     <WasmBuildNative>true</WasmBuildNative>
+    <RunAOTCompilation>true</RunAOTCompilation>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
     <EmccMaximumHeapSize>4294901760</EmccMaximumHeapSize>
     <EmccExtraLDFlags>$(EmccExtraLDFlags) -sMALLOC=dlmalloc</EmccExtraLDFlags>
   </PropertyGroup>
+  <ItemGroup Condition="'$(RunAOTCompilation)' == 'true' and '$(DowngradeSource)' == ''">
+    <TrimmerRootAssembly Include="RvtIO.Cli;RvtIO.Nwc;NwcIO.Cli" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(RunAOTCompilation)' == 'true' and '$(DowngradeSource)' != ''">
+    <TrimmerRootAssembly Include="RvtIO;RvtIO.Cli" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net11.0' and '$(RunAOTCompilation)' == 'true' and '$(DowngradeSource)' == '' and '$(RvtIOPartitionScratch)' != 'false'">
+    <EmccExtraLDFlags>$(EmccExtraLDFlags) -Wl,--wrap=sgen_alloc_os_memory_aligned -Wl,--wrap=sgen_free_os_memory</EmccExtraLDFlags>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0' and '$(RunAOTCompilation)' == 'true' and '$(DowngradeSource)' == '' and '$(RvtIOPartitionScratch)' != 'false'">
+    <NativeFileReference Include="$(MSBuildProjectDirectory)/../SgenBlockPool.c" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(DowngradeSource)' == ''">
     <DefineConstants>$(DefineConstants);MODEL_EXPORT</DefineConstants>
     <DefineConstants Condition="'$(RvtIOPartitionScratch)' != 'false'">$(DefineConstants);RVT_PARTITION_SCRATCH</DefineConstants>
@@ -31,6 +47,7 @@
     <PackageReference Include="IOViewer" Version="0.3.1" Condition="'$(IOViewerSource)' == ''" />
     <ProjectReference Include="$(IOViewerSource)/src/IOViewer/IOViewer.csproj" Condition="'$(IOViewerSource)' != ''" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+    <Compile Include="../BrowserScratchStream.cs" Condition="'$(RvtIOPartitionScratch)' != 'false'" />
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="compat/**/*.cs;profile-tool/**/*.cs" />
