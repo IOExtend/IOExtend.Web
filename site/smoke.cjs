@@ -51,11 +51,13 @@ async function drop(target, files) {
     let sceneMetrics;
     let partitionRelease;
     let sharedHeapSeen = false;
+    let sourceSchemaSeen = false;
     page.on('pageerror', error => errors.push(error.stack));
     page.on('console', message => {
       if (message.type() === 'error' || message.type() === 'warning') browserOutput.push(message.text());
       const text = message.text();
       if (text === 'IOExtend shared heap true') sharedHeapSeen = true;
+      if (text.startsWith('IOExtend source records: ')) sourceSchemaSeen = true;
       if (text.startsWith('IOExtend memory ')) memoryUpdates.push(JSON.parse(text.slice('IOExtend memory '.length)));
       if (text.startsWith('IOExtend scene ')) sceneMetrics = JSON.parse(text.slice('IOExtend scene '.length));
       if (text.startsWith('IOExtend partitions released '))
@@ -106,6 +108,7 @@ async function drop(target, files) {
       const started = performance.now();
       memoryUpdates.length = 0;
       sharedHeapSeen = false;
+      sourceSchemaSeen = false;
       sceneMetrics = undefined;
       partitionRelease = undefined;
       await page.evaluate(() => {
@@ -154,16 +157,16 @@ async function drop(target, files) {
       assert(updates.every((update, index) => !index || update.value >= updates[index - 1].value), 'Progress never moves backwards');
       if (name.endsWith('.rvt')) {
         assert(updates.some(update => /из \d+ проходов/.test(update.status)), 'RVT reports block passes');
-        assert(updates.some(update => /из .* МиБ/.test(update.status)), 'RVT reports byte counts');
         assert(updates.some(update => update.status.includes('Готовим модель к построению 3D-сцены')), 'RVT reports document preparation');
         if (partitionScratch) {
-          assert(updates.some(update => /Читаем записи элементов · .* из .* блоков/.test(update.status)), 'RVT reports record scan counts');
-          assert(updates.some(update => update.status.includes('Ищем дополнительные блоки геометрии')), 'RVT reports geometry recovery');
-          assert(updates.some(update => /Сопоставляем имена и свойства · .* из .* блоков/.test(update.status)), 'RVT reports name scan counts');
+          assert(sourceSchemaSeen, 'The paged Revit reader uses the saved schema');
+          for (const stage of ['Читаем записи элементов', 'Собираем свойства элементов', 'Сопоставляем имена и свойства'])
+            assert(updates.some(update => update.status.includes(stage)), `RVT reports the opening stage "${stage}"`);
           assert(updates.some(update => /Собираем модель Revit · .* из .* записей/.test(update.status)), 'RVT reports model construction counts');
           assert(updates.some(update => update.status.includes('Уточняем единицы измерения и координаты')), 'RVT reports the last stage of model resolution');
           assert(updates.some(update => /Строим 3D-сцену RVT · .* из .* элементов/.test(update.status)), 'RVT reports mesh extraction counts');
         } else {
+          assert(updates.some(update => /из .* МиБ/.test(update.status)), 'The compatibility reader reports parameter scan bytes');
           for (const stage of ['Читаем записи элементов', 'Восстанавливаем геометрию',
             'Собираем свойства элементов', 'Собираем модель', 'Связываем элементы и типы'])
             assert(updates.some(update => update.status.includes(stage)), `RVT reports the opening stage "${stage}"`);
