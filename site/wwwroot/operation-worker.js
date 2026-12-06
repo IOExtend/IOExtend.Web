@@ -94,7 +94,10 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     const builder = !probe && isRevit(file.name)
       ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', gcParameters)
       : dotnet;
-    const runtime = await builder.withModuleConfig({
+    const exportBuilder = scratchDirectory && (revitIfc || revitScene)
+      ? builder.withEnvironmentVariable('RVTIO_COMPACT_FACE_ARCHIVE', '1')
+      : builder;
+    const runtime = await exportBuilder.withModuleConfig({
       printErr(message) {
         const line = String(message);
         if (/Garbage collector could not allocate|Out of memory|Cannot enlarge memory/i.test(line))
