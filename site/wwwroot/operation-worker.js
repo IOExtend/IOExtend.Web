@@ -225,11 +225,12 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
         console.warn('Не удалось запустить параллельную обработку записей RVT.', error);
       }
     }
-    if (downgrade && !cachePayloads && !records && typeof Runner.RunDowngradeWithCompression === 'function' &&
-        globalThis.crossOriginIsolated && navigator.hardwareConcurrency > 1) {
+    const gzipWorkers = Math.min((navigator.hardwareConcurrency || 1) - 1 - (records ? recordWorkers : 0), 8);
+    if (downgrade && !cachePayloads && typeof Runner.RunDowngradeWithCompression === 'function' &&
+        globalThis.crossOriginIsolated && gzipWorkers > 0) {
       try {
         const { createGzipPool } = await import('./parallel-gzip/downgrade-gzip-pool.mjs');
-        gzip = await createGzipPool(Math.min(navigator.hardwareConcurrency - 1, 8));
+        gzip = await createGzipPool(gzipWorkers);
       } catch (error) {
         console.warn('Не удалось запустить параллельное сжатие RVT.', error);
       }
@@ -267,7 +268,7 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
         }
       }
     } else if (downgrade && records) {
-      response = Runner.RunDowngradeWithRecordWorkers(argumentsJson, records.capacity);
+      response = Runner.RunDowngradeWithRecordWorkers(argumentsJson, records.capacity, gzip?.capacity ?? 0);
       console.info('RVT RECORD WORKERS ' + JSON.stringify(records.stats()));
     } else if (downgrade && gzip) {
       response = Runner.RunDowngradeWithCompression(argumentsJson, gzip.capacity);

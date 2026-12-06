@@ -26,12 +26,18 @@ internal static partial class Runner
     private static RvtIO.Writing.DowngradeRecordBatch.Converter? recordConverter;
 
     [JSExport]
-    internal static string RunDowngradeWithRecordWorkers(string arguments, int capacity)
+    internal static string RunDowngradeWithRecordWorkers(string arguments, int capacity, int gzipCapacity)
     {
         if (capacity is < 1 or > 8) throw new ArgumentOutOfRangeException(nameof(capacity));
         var previous = RvtIO.Writing.DowngradeWriter.RecordQueue;
         RvtIO.Writing.DowngradeWriter.RecordQueue = new BrowserRecordQueue(capacity);
-        try { return Run("RvtIO.Cli", arguments); }
+        try
+        {
+#if IOEXTEND_PARALLEL_DOWNGRADE_GZIP
+            if (gzipCapacity != 0) return RunDowngradeWithCompression(arguments, gzipCapacity);
+#endif
+            return Run("RvtIO.Cli", arguments);
+        }
         finally { RvtIO.Writing.DowngradeWriter.RecordQueue = previous; }
     }
 
