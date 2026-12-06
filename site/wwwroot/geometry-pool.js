@@ -2,7 +2,7 @@ const inputLimit = 1024 * 1024;
 const outputLimit = 16 * 1024 * 1024 + 16;
 const timeout = 30_000;
 
-export async function createGeometryPool(capacity, binary) {
+export async function createGeometryPool(capacity, binary, loader) {
   const slots = [];
   let stopped = false;
   let submitted = 0;
@@ -39,7 +39,7 @@ export async function createGeometryPool(capacity, binary) {
         };
       });
       slots.push({ ...slot, worker, ready });
-      worker.postMessage({ slot, binary });
+      worker.postMessage({ slot, binary, loader });
     }
     let timer;
     try {
@@ -120,5 +120,48 @@ export async function createGeometryPool(capacity, binary) {
       return { capacity, submitted, completed, failures, waitMs, workerWasmBytes };
     },
     stop,
+  };
+}
+
+export function createGeometryBridge(builder, capacity, loader) {
+  let binary;
+  let pool;
+  let heapBytes;
+  builder.withResourceLoader((type, name, url, integrity) => {
+    if (type !== 'dotnetwasm') return null;
+    const response = fetch(url, { integrity });
+    binary = response.then(result => result.clone().blob()).catch(() => null);
+    return response;
+  });
+
+  function close(mainWasmBytesAtStop) {
+    const active = pool;
+    if (!active) return;
+    pool = undefined;
+    active.stop();
+    console.debug('IOExtend geometry pool ' + JSON.stringify({
+      ...active.stats(), mainWasmBytesAtStop,
+    }));
+  }
+
+  return {
+    imports: {
+      geometryConfigure: (schema, includeDetailLevels) => pool?.configure(schema, includeDetailLevels) ?? false,
+      geometrySubmit: bytes => pool?.submit(bytes) ?? -1,
+      geometryCollect: ticket => pool?.collect(ticket) ?? new Uint8Array(0),
+      geometryStop: () => close(heapBytes?.()),
+    },
+    async start(coordinator, getHeapBytes) {
+      if (typeof coordinator.EnableSourceGeometryQueue !== 'function') return;
+      heapBytes = getHeapBytes;
+      try {
+        pool = await createGeometryPool(capacity, await binary, loader);
+        coordinator.EnableSourceGeometryQueue(capacity);
+      } catch (error) {
+        close();
+        console.warn('Could not start the Revit geometry worker pool.', error);
+      }
+    },
+    close: () => close(),
   };
 }

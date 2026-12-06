@@ -1,8 +1,12 @@
-#if MODEL_EXPORT && RVT_PARTITION_SCRATCH
+#if RVT_PARTITION_SCRATCH
 using System.Runtime.InteropServices.JavaScript;
 using RvtIO.Parsing;
 
+#if MODEL_EXPORT
 internal static partial class Runner
+#else
+internal static partial class Program
+#endif
 {
     private static BrowserSourceGeometry.Worker? geometryWorker;
 

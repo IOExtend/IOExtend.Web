@@ -59,8 +59,9 @@ function viewerPage(bytes) {
 
 self.onmessage = async ({ data }) => {
   if (data.parameterWorker && parallel) return parallel.startDecoder(dotnet, data);
-  const { file, scratchDirectory } = data;
+  const { file, scratchDirectory, sourceGeometryWorkers } = data;
   let decoders;
+  let geometry;
   let exhaustedMemory = false;
   let exhaustedStorage = false;
   let trapped = false;
@@ -122,7 +123,21 @@ self.onmessage = async ({ data }) => {
       ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', rvtGcParams)
       : dotnet;
     if (revit && scratch.length === 2) runtime.withEnvironmentVariable('RVTIO_COMPACT_FACE_ARCHIVE', '1');
+    if (isRvt && scratch.length === 2 && crossOriginIsolated && !threaded && !decoders &&
+        profile.parallelSourceGeometry === true && sourceGeometryWorkers === 4) {
+      const capacity = Math.min(sourceGeometryWorkers, (navigator.hardwareConcurrency || 1) - 1);
+      if (capacity > 0) {
+        try {
+          const { createGeometryBridge } = await import('./geometry-pool.js');
+          const loader = new URL('./_framework/dotnet.js', import.meta.url);
+          geometry = createGeometryBridge(runtime, capacity, loader.href);
+        } catch (error) {
+          console.warn('Could not load the Revit geometry worker pool.', error);
+        }
+      }
+    }
     const { getAssemblyExports, getConfig, localHeapViewU8, Module, setModuleImports } = await runtime.create();
+    if (geometry) setModuleImports('operation', geometry.imports);
     if (threaded)
       console.debug('IOExtend shared heap', localHeapViewU8().buffer instanceof SharedArrayBuffer);
     const setSgenPool = Module?._ioextend_set_sgen_pool;
@@ -226,6 +241,7 @@ self.onmessage = async ({ data }) => {
     self.postMessage({ progress: { percent: 5, key: 'view.check' } });
     nextContainerReport = performance.now() + 500;
     const { Program } = exports;
+    if (geometry) await geometry.start(Program, () => localHeapViewU8().byteLength);
     if (decoders) await decoders.connect(Program, localHeapViewU8);
     const bytes = scratch.length === 2 && typeof Program.OpenPagedModel === 'function'
       ? await Program.OpenPagedModel(file.name, file.size)
@@ -251,6 +267,7 @@ self.onmessage = async ({ data }) => {
         error instanceof WebAssembly.RuntimeError || runtimeTrap.test(detail ?? '');
   } finally {
     console.error = logError;
+    geometry?.close();
     decoders?.close();
     for (const handle of scratch) {
       try {

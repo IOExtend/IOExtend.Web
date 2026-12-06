@@ -1,5 +1,3 @@
-import { dotnet } from './model-export/_framework/dotnet.js';
-
 let slot;
 let runtime;
 let runner;
@@ -8,12 +6,14 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.slot) {
       slot = data.slot;
+      const { dotnet } = await import(data.loader ?? './model-export/_framework/dotnet.js');
       const builder = dotnet.withEnvironmentVariable('MONO_GC_PARAMS', 'soft-heap-limit=128m');
       if (data.binary) builder.withResourceLoader(type => type === 'dotnetwasm'
         ? Promise.resolve(new Response(data.binary, { headers: { 'Content-Type': 'application/wasm' } }))
         : null);
       runtime = await builder.create();
-      ({ Runner: runner } = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName));
+      const exports = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
+      runner = exports.Program ?? exports.Runner;
       self.postMessage({ ready: true });
       return;
     }

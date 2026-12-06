@@ -98,7 +98,7 @@ const assets = new Map(await Promise.all(entries.map(async name => {
   const source = await readFile(filename, 'utf8');
   const specifier = `'${runtime}'`;
   if (!source.includes(specifier)) throw new Error(`Expected the runtime import in ${name}.`);
-  return [name, Buffer.from(source.replace(specifier, `'../../${loaders.get(runtime)}'`))];
+  return [name, Buffer.from(source.replaceAll(specifier, `'../../${loaders.get(runtime)}'`))];
 })));
 
 let profile = assets.get('reader-profile.js').toString('utf8');

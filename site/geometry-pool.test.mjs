@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createGeometryPool } from './wwwroot/geometry-pool.js';
+import { createGeometryBridge, createGeometryPool } from './wwwroot/geometry-pool.js';
 
 function fakeWorkers(t, fail = false) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
@@ -11,6 +11,7 @@ function fakeWorkers(t, fail = false) {
     postMessage(data) {
       if (data.slot) {
         this.slot = data.slot;
+        this.loader = data.loader;
         this.onmessage({ data: { ready: true } });
       } else if ('schema' in data) {
         Atomics.store(this.slot.state, 0, 0);
@@ -61,4 +62,20 @@ test('a failed geometry worker returns an empty reply for local decoding', async
   assert.equal(pool.submit(Uint8Array.of(42)), -1);
   assert.equal(pool.stats().failures, 1);
   assert.ok(workers.every(worker => worker.terminated));
+});
+
+test('the geometry bridge starts workers with the viewer loader and stops them after the read', async t => {
+  const workers = fakeWorkers(t);
+  const loader = 'https://example.test/_framework/dotnet.viewer.js';
+  const builder = { withResourceLoader(callback) { assert.equal(typeof callback, 'function'); } };
+  const bridge = createGeometryBridge(builder, 2, loader);
+  t.after(bridge.close);
+  let configured;
+  await bridge.start({ EnableSourceGeometryQueue(capacity) { configured = capacity; } });
+  assert.equal(configured, 2);
+  assert.deepEqual(workers.map(worker => worker.loader), [loader, loader]);
+  assert.ok(bridge.imports.geometryConfigure('{}', false));
+  bridge.imports.geometryStop();
+  assert.ok(workers.every(worker => worker.terminated));
+  assert.equal(bridge.imports.geometrySubmit(Uint8Array.of(1)), -1);
 });

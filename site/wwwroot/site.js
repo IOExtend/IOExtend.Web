@@ -290,7 +290,10 @@ async function openFile(file) {
     if (!result) {
       scratchDirectory = await prepareScratch(open);
       try {
-        result = await runWorker(open, readerPath, { file, scratchDirectory }, readerStartupTimeout);
+        result = await runWorker(open, readerPath, {
+          file, scratchDirectory,
+          sourceGeometryWorkers: readerPath === './reader.js' ? sourceGeometryWorkers : 0,
+        }, readerStartupTimeout);
       } catch (error) {
         open.controller.signal.throwIfAborted();
         if (!fallbackReader || readerPath === fallbackReader || !error.retryable) throw error;

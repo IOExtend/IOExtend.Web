@@ -52,15 +52,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
   let localStorage;
   let gzip;
   let records;
-  let geometryPool;
-  function closeGeometryPool() {
-    const pool = geometryPool;
-    if (!pool) return;
-    geometryPool = undefined;
-    pool.stop();
-    console.debug('IOExtend geometry pool ' + JSON.stringify(pool.stats()));
-  }
-
+  let geometry;
   try {
     const downgrade = format === 'downgrade';
     const probe = format === 'revit-version';
@@ -113,14 +105,13 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     const exportBuilder = scratchDirectory && (revitIfc || revitScene)
       ? builder.withEnvironmentVariable('RVTIO_COMPACT_FACE_ARCHIVE', '1')
       : builder;
-    let geometryBinary;
     if (geometryWorkers) {
-      exportBuilder.withResourceLoader((type, name, url, integrity) => {
-        if (type !== 'dotnetwasm') return null;
-        const response = fetch(url, { integrity });
-        geometryBinary = response.then(result => result.clone().blob()).catch(() => null);
-        return response;
-      });
+      try {
+        const { createGeometryBridge } = await import('./geometry-pool.js');
+        geometry = createGeometryBridge(exportBuilder, geometryWorkers);
+      } catch (error) {
+        console.warn('Could not load the Revit geometry worker pool.', error);
+      }
     }
     const runtime = await exportBuilder.withModuleConfig({
       printErr(message) {
@@ -143,10 +134,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     }
     runtime.setModuleImports('operation', {
       reportProgress: stage,
-      geometryConfigure: (schema, includeDetailLevels) => geometryPool?.configure(schema, includeDetailLevels) ?? false,
-      geometrySubmit: bytes => geometryPool?.submit(bytes) ?? -1,
-      geometryCollect: ticket => geometryPool?.collect(ticket) ?? new Uint8Array(0),
-      geometryStop: closeGeometryPool,
+      ...geometry?.imports,
       recordConfigure(source, sourceLength, target, targetLength, latest, latestLength, dropped, droppedLength, sourceWidth, release) {
         return records?.configure({
           source: heapRange(source, sourceLength).slice(),
@@ -205,16 +193,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       publish();
     }, (largeWindow ? 4096 : 64) * 1024);
     const { Runner } = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
-    if (geometryWorkers && typeof Runner.EnableSourceGeometryQueue === 'function') {
-      try {
-        const { createGeometryPool } = await import('./geometry-pool.js');
-        geometryPool = await createGeometryPool(geometryWorkers, await geometryBinary);
-        Runner.EnableSourceGeometryQueue(geometryWorkers);
-      } catch (error) {
-        closeGeometryPool();
-        console.warn('Could not start the Revit geometry worker pool.', error);
-      }
-    }
+    if (geometry) await geometry.start(Runner);
     if (probe) {
       const version = Runner.ReadRevitVersion(input);
       self.postMessage({ version, bytesRead });
@@ -408,7 +387,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       ? { localized: { key: 'operationMemory' }, diagnostics: memoryError ?? message }
       : { error: error?.localized ? undefined : message, localized: error?.localized ?? (!message ? { key: 'processFailed' } : undefined) });
   } finally {
-    closeGeometryPool();
+    geometry?.close();
     records?.stop();
     gzip?.stop();
     try { localStorage?.close(); }
