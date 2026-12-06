@@ -1,7 +1,7 @@
 import './reader-host.js';
 import { dotnet } from './_framework/dotnet.js';
 import * as profile from './reader-profile.js';
-import { bufferScratchFile } from './reader-scratch.js';
+import { bufferScratchFile, cacheSceneScratch } from './reader-scratch.js';
 import { viewerTheme } from './viewer-theme.js';
 
 const { pooledGc, rvtGcParams, threaded } = profile;
@@ -90,7 +90,9 @@ self.onmessage = async ({ data }) => {
         const budget = revit && pooledGc ? { available: scratchCacheBytes } : null;
         for (const name of ['partitions', 'triangles']) {
           const handle = await scratchDirectory.getFileHandle(name, { create: true });
-          scratch.push(bufferScratchFile(await handle.createSyncAccessHandle(), budget));
+          const fileHandle = await handle.createSyncAccessHandle();
+          const backing = revit && pooledGc && name === 'triangles' ? cacheSceneScratch(fileHandle) : fileHandle;
+          scratch.push(bufferScratchFile(backing, budget));
         }
       } catch (error) {
         if (!['SecurityError', 'NotAllowedError', 'NotSupportedError'].includes(error.name)) throw error;
