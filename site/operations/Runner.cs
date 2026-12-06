@@ -49,6 +49,10 @@ internal static partial class Runner
 
 #if MODEL_EXPORT && RVT_PARTITION_SCRATCH
     [JSExport]
+    internal static string RunIfcFromSource(string arguments) =>
+        Run("RvtIO.Cli", arguments, ifcScratch: false, directScratch: false, ifcFromSource: true);
+
+    [JSExport]
     internal static string RunIfcWithScratch(string arguments) => Run("RvtIO.Cli", arguments, ifcScratch: true, directScratch: false);
 
     [JSExport]
@@ -71,7 +75,7 @@ internal static partial class Runner
     }
 #endif
 
-    private static string Run(string tool, string arguments, bool ifcScratch, bool directScratch)
+    private static string Run(string tool, string arguments, bool ifcScratch, bool directScratch, bool ifcFromSource = false)
     {
         string[] args = JsonSerializer.Deserialize<string[]>(arguments) ?? throw new ArgumentException("Не заданы аргументы.");
 #if MODEL_EXPORT
@@ -95,12 +99,12 @@ internal static partial class Runner
             Console.SetError(errors);
             int exitCode;
 #if MODEL_EXPORT && RVT_PARTITION_SCRATCH
-            if (ifcScratch)
+            var cli = assembly.EntryPoint?.DeclaringType;
+            var sourceIfc = ifcFromSource
+                ? cli?.GetMethod("RunIfcFromSource", BindingFlags.Static | BindingFlags.NonPublic)
+                : null;
+            if (ifcScratch || sourceIfc != null)
             {
-                var run = assembly.EntryPoint!.DeclaringType!.GetMethod("RunIfcWithScratch", BindingFlags.Static | BindingFlags.NonPublic)
-                    ?? throw new InvalidOperationException("Не найден обработчик экспорта IFC с временным хранилищем.");
-                using var archive = directScratch ? (Stream)new BrowserScratchStream(triangles: true) : OpenScratch("/scratch/export");
-                Func<Stream> partitions = directScratch ? () => new BrowserScratchStream() : () => OpenScratch("/scratch/partitions");
                 ReportTiming($"IFC processors: {Environment.ProcessorCount}");
                 var progress = new InlineProgress<RvtReadProgress>(update =>
                 {
@@ -109,7 +113,16 @@ internal static partial class Runner
                     else
                         ReportProgress(update.Phase, update.Completed, update.Total);
                 });
-                exitCode = (int)run.Invoke(null, [args, partitions, archive, progress])!;
+                if (sourceIfc != null)
+                    exitCode = (int)sourceIfc.Invoke(null, [args, progress])!;
+                else
+                {
+                    var run = cli?.GetMethod("RunIfcWithScratch", BindingFlags.Static | BindingFlags.NonPublic)
+                        ?? throw new InvalidOperationException("Не найден обработчик экспорта IFC с временным хранилищем.");
+                    using var archive = directScratch ? (Stream)new BrowserScratchStream(triangles: true) : OpenScratch("/scratch/export");
+                    Func<Stream> partitions = directScratch ? () => new BrowserScratchStream() : () => OpenScratch("/scratch/partitions");
+                    exitCode = (int)run.Invoke(null, [args, partitions, archive, progress])!;
+                }
             }
             else
 #endif
@@ -191,6 +204,7 @@ internal static partial class Runner
                     ReportProgress(update.Phase, update.Completed, update.Total);
             }),
 #if RVT_PARTITION_SCRATCH
+            ReadSourceSceneGeometry = true,
             MeshProgress = new InlineProgress<(int Completed, int Total)>(update =>
                 ReportProgress("meshes", update.Completed, update.Total)),
 #endif
@@ -199,7 +213,6 @@ internal static partial class Runner
         if (directScratch)
         {
             options.ModelKey = Path.GetFileName(input);
-            options.ReadSourceSceneGeometry = true;
             options.CreatePartitionScratch = () => new BrowserScratchStream();
             using var source = File.OpenRead(input);
             using var archive = new BrowserScratchStream(triangles: true);

@@ -53,6 +53,10 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
       return {
         Runner: {
           ReadRevitVersion() { return 2026; },
+          RunIfcFromSource: options.onIfcSource && (args => {
+            options.onIfcSource(JSON.parse(args));
+            return JSON.stringify(response);
+          }),
           Run(tool, args) {
             options.onRun?.(tool, JSON.parse(args), fs);
             readInput?.((position, count) => {
@@ -108,6 +112,22 @@ test('Navisworks IFC keeps the smaller input window', async t => {
   });
   assert.deepEqual(slices, [[0, 64 * 1024]]);
 });
+
+for (const format of ['ifc', 'ifc-parameters']) {
+  test(`Revit ${format} without OPFS uses the source schema`, async t => {
+    let calls = 0;
+    await run(t, 'model.rvt', format, MiB, undefined, undefined, {
+      onRun: () => assert.fail('The worker used the legacy CLI entry point.'),
+      onIfcSource(args) {
+        calls++;
+        assert.match(args[0], /\.rvt$/);
+        assert.match(args[1], /\.ifc$/);
+        assert.equal(args.includes('--ifc-revit-parameters'), format === 'ifc-parameters');
+      },
+    });
+    assert.equal(calls, 1);
+  });
+}
 
 for (const format of ['html', 'glb', 'obj']) {
   test(`Revit ${format} uses the larger input window`, async t => {

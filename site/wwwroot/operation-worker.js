@@ -227,6 +227,8 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
           if (fs.analyzePath(path).exists) fs.unlink(path);
         }
       }
+    } else if (revitIfc && typeof Runner.RunIfcFromSource === 'function') {
+      response = Runner.RunIfcFromSource(argumentsJson);
     } else {
       response = Runner.Run(downgrade ? 'RvtIO.Cli' : spec.tool, argumentsJson);
     }
