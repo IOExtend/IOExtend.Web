@@ -310,10 +310,12 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
   }
 }
 
-function eligibleRecordWorkerCount(enabled, size) {
+export function eligibleRecordWorkerCount(enabled, size) {
   if (!enabled || !globalThis.crossOriginIsolated || size < 64 * 1024 * 1024) return 0;
-  const budget = navigator.deviceMemory >= 8 ? 4 : 2;
-  return Math.max(0, Math.min(budget, (navigator.hardwareConcurrency || 1) - 1));
+  const cores = navigator.hardwareConcurrency || 1;
+  const highMemory = navigator.deviceMemory >= 8;
+  if (highMemory && cores >= 24 && size >= 1024 * 1024 * 1024) return 8;
+  return Math.max(0, Math.min(highMemory ? 4 : 2, cores - 1));
 }
 
 function garbageCollectorParams(directIfc, recordWorkers) {

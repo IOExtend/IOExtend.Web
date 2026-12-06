@@ -1,8 +1,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runOperation } from './wwwroot/operation-worker.js';
+import { eligibleRecordWorkerCount, runOperation } from './wwwroot/operation-worker.js';
 
 const MiB = 1024 * 1024;
+
+test('increases the downgrade record pool for large models on a wide host', t => {
+  const previousIsolation = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
+  t.after(() => {
+    if (previousIsolation) Object.defineProperty(globalThis, 'crossOriginIsolated', previousIsolation);
+    else delete globalThis.crossOriginIsolated;
+  });
+  Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: true });
+  const hardware = { hardwareConcurrency: 24, deviceMemory: 8 };
+  t.mock.getter(globalThis, 'navigator', () => hardware);
+
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 8);
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB - 1), 4);
+  hardware.hardwareConcurrency = 23;
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 4);
+  hardware.deviceMemory = 4;
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 2);
+  hardware.hardwareConcurrency = 1;
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 0);
+});
 
 async function run(t, name, format, size, readInput, response = { exitCode: 0, output: '', diagnostics: '' }, options = {}) {
   const slices = [];
