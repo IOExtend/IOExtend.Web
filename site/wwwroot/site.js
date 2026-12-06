@@ -25,7 +25,7 @@ const readerStartupTimeout = 60_000;
 const fastOpenIdleTimeout = 25_000;
 const fastReaderMaxBytes = 50 * 1024 * 1024;
 const fastReaderSupported = fastReader && navigator.deviceMemory >= 8 && navigator.hardwareConcurrency >= 5;
-const useViewerIsolation = threaded || fastReaderSupported;
+const useViewerIsolation = threaded || fastReaderSupported || readerProfile.recordWorkers === true;
 
 function canPreview(file) {
   return isRevit(file.name) || extensionOf(file.name) === '.nwc';

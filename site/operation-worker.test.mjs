@@ -1,8 +1,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runOperation } from './wwwroot/operation-worker.js';
+import { eligibleRecordWorkerCount, runOperation } from './wwwroot/operation-worker.js';
 
 const MiB = 1024 * 1024;
+
+test('increases the downgrade record pool for large models on a wide host', t => {
+  const previousIsolation = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
+  t.after(() => {
+    if (previousIsolation) Object.defineProperty(globalThis, 'crossOriginIsolated', previousIsolation);
+    else delete globalThis.crossOriginIsolated;
+  });
+  Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: true });
+  const hardware = { hardwareConcurrency: 24, deviceMemory: 8 };
+  t.mock.getter(globalThis, 'navigator', () => hardware);
+
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 8);
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB - 1), 4);
+  hardware.hardwareConcurrency = 23;
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 4);
+  hardware.deviceMemory = 4;
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 2);
+  hardware.hardwareConcurrency = 1;
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 0);
+});
 
 async function run(t, name, format, size, readInput, response = { exitCode: 0, output: '', diagnostics: '' }, options = {}) {
   const slices = [];
@@ -36,7 +56,8 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
 
   const input = { stream_ops: {} };
   const fs = {
-    mkdir() {},
+    mkdir(path) { options.onMkdir?.(path); },
+    unlink(path) { options.onUnlink?.(path); },
     writeFile() {},
     lookupPath() { return { node: input }; },
     analyzePath() { return { exists: true }; },
@@ -57,6 +78,9 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
             options.onIfcSource(JSON.parse(args));
             return JSON.stringify(response);
           }),
+          RunDowngradeWithCompression: options.runWithCompression,
+          RunDowngradeWithRecordWorkers: options.runWithRecordWorkers,
+          RunDowngradeWithPayloadCache: options.runWithPayloadCache,
           Run(tool, args) {
             options.onRun?.(tool, JSON.parse(args), fs);
             readInput?.((position, count) => {
@@ -81,7 +105,7 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
   await runOperation(dotnet, {
     file, format, target: options.target, allowLoss: options.allowLoss,
     scratchDirectory: options.scratchDirectory, sceneFormats: options.sceneFormats,
-  });
+  }, options.enableRecordWorkers);
   const result = messages.at(-1);
   if (response.exitCode !== 0 || options.sceneFormats) return result;
   assert.ok(result?.file instanceof File, JSON.stringify(result));
@@ -219,4 +243,59 @@ test('reports downgrade verification when the kernel reads the temporary RVT', a
       assert.equal(phases.at(-1), 'verify');
     },
   });
+});
+
+test('uses the serial downgrade when shared browser memory is unavailable', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(1)));
+  let ran = false;
+  await run(t, 'model.rvt', 'downgrade', 96 * MiB, undefined, undefined, {
+    target: 2024,
+    onRun() { ran = true; },
+    enableRecordWorkers: true,
+    runWithCompression() { assert.fail('Started shared-memory compression without isolation'); },
+    runWithRecordWorkers() { assert.fail('Started record workers without isolation'); },
+  });
+  assert.ok(ran);
+});
+
+test('uses the ordinary downgrade when the browser has no operation scratch directory', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(1)));
+  let ran = false;
+  await run(t, 'model.rvt', 'downgrade', MiB, undefined, undefined, {
+    target: 2024,
+    onRun() { ran = true; },
+    runWithPayloadCache() { assert.fail('Started disk caching without an operation scratch directory'); },
+  });
+  assert.ok(ran);
+});
+
+test('routes an available downgrade payload cache through its own scratch entry point', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(1)));
+  const previousHandle = Object.getOwnPropertyDescriptor(globalThis, 'FileSystemFileHandle');
+  t.after(() => {
+    if (previousHandle) Object.defineProperty(globalThis, 'FileSystemFileHandle', previousHandle);
+    else delete globalThis.FileSystemFileHandle;
+  });
+  let closed = 0;
+  class ScratchFile {
+    async createSyncAccessHandle() {
+      return { close() { closed++; } };
+    }
+  }
+  Object.defineProperty(globalThis, 'FileSystemFileHandle', { configurable: true, value: ScratchFile });
+  const events = [];
+  await run(t, 'model.rvt', 'downgrade', MiB, undefined, undefined, {
+    target: 2024,
+    scratchDirectory: { getFileHandle: async () => new ScratchFile() },
+    onMkdir: path => { if (path === '/scratch') events.push(path); },
+    onUnlink: path => events.push(path),
+    onRun: () => assert.fail('The ordinary CLI bypassed the downgrade cache.'),
+    runWithPayloadCache(argumentsJson) {
+      assert.equal(JSON.parse(argumentsJson)[0], 'downgrade');
+      events.push('downgrade');
+      return JSON.stringify({ exitCode: 0, output: '', diagnostics: '' });
+    },
+  });
+  assert.deepEqual(events, ['/scratch', 'downgrade', '/scratch/downgrade-payloads']);
+  assert.equal(closed, 25);
 });
