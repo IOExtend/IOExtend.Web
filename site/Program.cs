@@ -126,7 +126,7 @@ internal static partial class Program
             ModelKey = name,
             ReadProgress = new InlineProgress<RvtReadProgress>(ReportRvtProgress),
 #if RVT_PARTITION_SCRATCH
-            ReadSourceSceneGeometry = triangleScratch != null || Path.GetExtension(name).Equals(".rfa", StringComparison.OrdinalIgnoreCase),
+            ReadSourceSceneGeometry = true,
             MeshProgress = new InlineProgress<(int Completed, int Total)>(update =>
             {
                 // The reader has disposed its partition stream before mesh extraction starts.
