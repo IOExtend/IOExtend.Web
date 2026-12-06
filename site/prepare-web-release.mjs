@@ -25,6 +25,16 @@ const entries = [
 const paged = ['mesh-pages-worker.js', 'paged-storage.js', 'paged-viewer.html'];
 const parallelProfile = /^export \* as decoders from '\.\/reader-decoders\.js';?$/m;
 if (parallelProfile.test(await readFile(join(root, 'reader-profile.js'), 'utf8'))) entries.push('reader-decoders.js');
+const gzipAssets = ['compress-worker.js', 'downgrade-gzip-pool.mjs', 'compress-member.wasm']
+  .map(file => 'parallel-gzip/' + file);
+const gzipPresent = await Promise.all(gzipAssets.map(file => readFile(join(root, file)).then(() => true, error => {
+  if (error.code === 'ENOENT') return false;
+  throw error;
+})));
+if (gzipPresent.some(Boolean)) {
+  if (!gzipPresent.every(Boolean)) throw new Error('The parallel gzip worker and its WASM module must be published together.');
+  entries.push(...gzipAssets);
+}
 const optional = await Promise.all(paged.map(file => readFile(join(root, file)).catch(error => {
   if (error.code === 'ENOENT') return null;
   throw error;

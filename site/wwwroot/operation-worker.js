@@ -48,6 +48,7 @@ function mountInput(fs, directory, file, onRead, windowSize) {
 export async function runOperation(dotnet, { file, format, target, scratchDirectory, allowLoss }) {
   let memoryError;
   let localStorage;
+  let gzip;
   try {
     const downgrade = format === 'downgrade';
     const probe = format === 'revit-version';
@@ -91,6 +92,16 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
     let scratchWrittenBytes = 0;
     runtime.setModuleImports('operation', {
       reportProgress: stage,
+      gzipSubmit(address, count) {
+        const start = address >>> 0;
+        const input = runtime.localHeapViewU8().subarray(start, start + count);
+        return input.length === count ? gzip?.submit(input) ?? -1 : -1;
+      },
+      gzipCollect(ticket, address, count) {
+        const start = address >>> 0;
+        const output = runtime.localHeapViewU8().subarray(start, start + count);
+        return output.length === count ? gzip?.collect(ticket, output) ?? -1 : -1;
+      },
       reportTiming(detail) {
         console.debug('IFC timing', detail, JSON.stringify({
           wasmBytes: runtime.localHeapViewU8?.().byteLength,
@@ -141,6 +152,15 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
       fs.writeFile(profile, new Uint8Array(await response.arrayBuffer()));
       args = ['downgrade', input, '--target-profile', profile, '--output', output, '--report', report];
       if (allowLoss === true) args.push('--allow-loss');
+      if (typeof Runner.RunDowngradeWithCompression === 'function' &&
+          globalThis.crossOriginIsolated && navigator.hardwareConcurrency > 1) {
+        try {
+          const { createGzipPool } = await import('./parallel-gzip/downgrade-gzip-pool.mjs');
+          gzip = await createGzipPool(Math.min(navigator.hardwareConcurrency - 1, 8));
+        } catch (error) {
+          console.warn('Не удалось запустить параллельное сжатие RVT.', error);
+        }
+      }
     } else {
       args = spec.args(input, output);
     }
@@ -189,6 +209,8 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
           if (fs.analyzePath(path).exists) fs.unlink(path);
         }
       }
+    } else if (downgrade && gzip) {
+      response = Runner.RunDowngradeWithCompression(argumentsJson, gzip.capacity);
     } else {
       response = Runner.Run(downgrade ? 'RvtIO.Cli' : spec.tool, argumentsJson);
     }
@@ -220,6 +242,7 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
       ? { localized: { key: 'operationMemory' }, diagnostics: memoryError ?? message }
       : { error: error?.localized ? undefined : message, localized: error?.localized ?? (!message ? { key: 'processFailed' } : undefined) });
   } finally {
+    gzip?.stop();
     try { localStorage?.close(); }
     catch (error) { console.warn('Не удалось закрыть временные файлы операции.', error); }
   }

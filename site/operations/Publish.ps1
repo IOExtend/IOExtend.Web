@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)] [string] $DowngradeSource,
     [Alias('ExportLargeHeap')] [switch] $LargeHeap,
     [string] $IOViewerSource,
+    [string] $ParallelDowngradeGzipWasm,
     [bool] $RvtIOPartitionScratch = $true
 )
 
@@ -16,6 +17,13 @@ if (!(Test-Path -LiteralPath (Join-Path $siteRoot 'index.html'))) {
     throw 'Site must point to the published wwwroot containing index.html.'
 }
 $Build = [IO.Path]::GetFullPath($Build)
+if ($ParallelDowngradeGzipWasm) {
+    if (!$LargeHeap) { throw 'Parallel downgrade compression requires the large-operation AOT build.' }
+    $ParallelDowngradeGzipWasm = (Resolve-Path -LiteralPath $ParallelDowngradeGzipWasm).Path
+    if (!(Test-Path -LiteralPath $ParallelDowngradeGzipWasm -PathType Leaf)) {
+        throw 'ParallelDowngradeGzipWasm must point to a compiled compression module.'
+    }
+}
 
 function Publish-Tool([string] $name, [string[]] $properties) {
     $folder = Join-Path $Build $name
@@ -38,7 +46,17 @@ Publish-Tool 'model-export' @(
 Publish-Tool 'revit-downgrade' @(
     "-p:DowngradeSource=$((Resolve-Path -LiteralPath $DowngradeSource).Path)"
     "-p:IOExtendLargeOperationHeap=$($LargeHeap.IsPresent.ToString().ToLowerInvariant())"
+    if ($ParallelDowngradeGzipWasm) { '-p:IOExtendParallelDowngradeGzip=true' }
 )
+if ($ParallelDowngradeGzipWasm) {
+    $gzipFolder = Join-Path $siteRoot 'parallel-gzip'
+    $gzipSource = Join-Path $PSScriptRoot '../parallel/gzip'
+    New-Item -ItemType Directory -Path $gzipFolder -Force | Out-Null
+    foreach ($script in @('compress-worker.js', 'downgrade-gzip-pool.mjs')) {
+        Copy-Item -LiteralPath (Join-Path $gzipSource $script) -Destination $gzipFolder -Force
+    }
+    Copy-Item -LiteralPath $ParallelDowngradeGzipWasm -Destination (Join-Path $gzipFolder 'compress-member.wasm') -Force
+}
 
 node (Join-Path $PSScriptRoot '../prepare-web-release.mjs') $siteRoot
 if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the site release.' }

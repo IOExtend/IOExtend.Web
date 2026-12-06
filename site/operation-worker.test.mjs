@@ -48,6 +48,7 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
       return {
         Runner: {
           ReadRevitVersion() { return 2026; },
+          RunDowngradeWithCompression: options.runWithCompression,
           Run(tool, args) {
             options.onRun?.(tool, JSON.parse(args));
             readInput?.((position, count) => {
@@ -131,3 +132,14 @@ for (const allowLoss of [undefined, true, 'true']) {
     assert.ok(requested);
   });
 }
+
+test('uses the serial downgrade when shared browser memory is unavailable', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(1)));
+  let ran = false;
+  await run(t, 'model.rvt', 'downgrade', MiB, undefined, undefined, {
+    target: 2024,
+    onRun() { ran = true; },
+    runWithCompression() { assert.fail('Started shared-memory compression without isolation'); },
+  });
+  assert.ok(ran);
+});

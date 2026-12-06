@@ -47,6 +47,40 @@ internal static partial class Runner
     [JSExport]
     internal static string Run(string tool, string arguments) => Run(tool, arguments, ifcScratch: false, directScratch: false);
 
+#if IOEXTEND_PARALLEL_DOWNGRADE_GZIP
+    [JSExport]
+    internal static string RunDowngradeWithCompression(string arguments, int capacity)
+    {
+        if (capacity is < 1 or > 16) throw new ArgumentOutOfRangeException(nameof(capacity));
+        var queue = new BrowserGzipQueue(capacity);
+        var previous = RvtIO.Writing.DowngradePartitionRewriter.CreateGzipQueue;
+        RvtIO.Writing.DowngradePartitionRewriter.CreateGzipQueue = () => queue;
+        try { return Run("RvtIO.Cli", arguments); }
+        finally { RvtIO.Writing.DowngradePartitionRewriter.CreateGzipQueue = previous; }
+    }
+
+    private sealed class BrowserGzipQueue(int capacity) : RvtIO.Writing.DowngradePartitionRewriter.IGzipQueue
+    {
+        public int Capacity { get; } = capacity;
+
+        public unsafe int Submit(ReadOnlySpan<byte> input)
+        {
+            fixed (byte* address = input) return SubmitGzip((int)address, input.Length);
+        }
+
+        public unsafe int Collect(int ticket, Span<byte> output)
+        {
+            fixed (byte* address = output) return CollectGzip(ticket, (int)address, output.Length);
+        }
+    }
+
+    [JSImport("gzipSubmit", "operation")]
+    private static partial int SubmitGzip(int address, int length);
+
+    [JSImport("gzipCollect", "operation")]
+    private static partial int CollectGzip(int ticket, int address, int length);
+#endif
+
 #if MODEL_EXPORT && RVT_PARTITION_SCRATCH
     [JSExport]
     internal static string RunIfcWithScratch(string arguments) => Run("RvtIO.Cli", arguments, ifcScratch: true, directScratch: false);
