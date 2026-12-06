@@ -1,6 +1,7 @@
 #if RVT_PARTITION_SCRATCH
 using System.Runtime.InteropServices.JavaScript;
 using System.Runtime.InteropServices;
+using RvtIO;
 using RvtIO.Parsing;
 
 #if MODEL_EXPORT
@@ -9,9 +10,9 @@ internal static partial class Runner
 internal static partial class Program
 #endif
 {
-    private static BrowserSourceGeometry.Worker? geometryWorker;
+    private const string WallGeometryMode = "";
+    private static Func<byte[], byte[]>? decodeGeometry;
     private static BrowserNameScan.Worker? nameWorker;
-    private static bool pendingGeometryWorker;
 
     [JSExport]
     internal static void EnableSourceGeometryQueue(int capacity)
@@ -23,19 +24,22 @@ internal static partial class Program
                 ? new GeometryQueue(capacity) : null;
         BrowserPendingGeometry.QueueFactory = () =>
             ConfigureGeometryQueue(null, false) ? new GeometryQueue(capacity) : null;
+        RvtFileReader.BrowserWallGeometryQueueFactory = () =>
+            ConfigureGeometryQueue(WallGeometryMode, false) ? new GeometryQueue(capacity) : null;
     }
 
     [JSExport]
-    internal static void ConfigureSourceGeometryWorker(string? schema, bool includeDetailLevels)
-    {
-        pendingGeometryWorker = schema == null;
-        geometryWorker = schema == null ? null : new BrowserSourceGeometry.Worker(TfSchemaReader.ReadJson(schema), includeDetailLevels);
-    }
+    internal static void ConfigureSourceGeometryWorker(string? schema, bool includeDetailLevels) =>
+        decodeGeometry = schema switch
+        {
+            null => BrowserPendingGeometry.DecodeWorkerBatch,
+            WallGeometryMode => RvtFileReader.DecodeBrowserWallGeometryPacket,
+            _ => new BrowserSourceGeometry.Worker(TfSchemaReader.ReadJson(schema), includeDetailLevels).Decode,
+        };
 
     [JSExport]
     internal static byte[] DecodeSourceGeometryPacket(byte[] input) =>
-        pendingGeometryWorker ? BrowserPendingGeometry.DecodeWorkerBatch(input)
-            : (geometryWorker ?? throw new InvalidOperationException("The geometry worker has no schema.")).Decode(input);
+        (decodeGeometry ?? throw new InvalidOperationException("The geometry worker has no schema."))(input);
 
     [JSExport]
     internal static void EnableSourceNameQueue(int capacity)
@@ -51,8 +55,7 @@ internal static partial class Program
     internal static void ConfigureSourceNameWorker(byte[] ids, bool namesAndCaptionsOnly)
     {
         if (ids.Length % sizeof(uint) != 0) throw new InvalidDataException("Truncated Revit name scan index.");
-        geometryWorker = null;
-        pendingGeometryWorker = false;
+        decodeGeometry = null;
         nameWorker = new(MemoryMarshal.Cast<byte, uint>(ids.AsSpan()).ToArray().ToHashSet(), namesAndCaptionsOnly);
     }
 
