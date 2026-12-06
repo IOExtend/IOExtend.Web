@@ -11,6 +11,7 @@ internal static partial class Program
 {
     private static BrowserSourceGeometry.Worker? geometryWorker;
     private static BrowserNameScan.Worker? nameWorker;
+    private static bool pendingGeometryWorker;
 
     [JSExport]
     internal static void EnableSourceGeometryQueue(int capacity)
@@ -20,15 +21,21 @@ internal static partial class Program
         BrowserSourceGeometry.QueueFactory = (schema, includeDetailLevels) =>
             ConfigureGeometryQueue(TfSchemaReader.WriteJson(schema), includeDetailLevels)
                 ? new GeometryQueue(capacity) : null;
+        BrowserPendingGeometry.QueueFactory = () =>
+            ConfigureGeometryQueue(null, false) ? new GeometryQueue(capacity) : null;
     }
 
     [JSExport]
-    internal static void ConfigureSourceGeometryWorker(string schema, bool includeDetailLevels) =>
-        geometryWorker = new BrowserSourceGeometry.Worker(TfSchemaReader.ReadJson(schema), includeDetailLevels);
+    internal static void ConfigureSourceGeometryWorker(string? schema, bool includeDetailLevels)
+    {
+        pendingGeometryWorker = schema == null;
+        geometryWorker = schema == null ? null : new BrowserSourceGeometry.Worker(TfSchemaReader.ReadJson(schema), includeDetailLevels);
+    }
 
     [JSExport]
     internal static byte[] DecodeSourceGeometryPacket(byte[] input) =>
-        (geometryWorker ?? throw new InvalidOperationException("The geometry worker has no schema.")).Decode(input);
+        pendingGeometryWorker ? BrowserPendingGeometry.DecodeWorkerBatch(input)
+            : (geometryWorker ?? throw new InvalidOperationException("The geometry worker has no schema.")).Decode(input);
 
     [JSExport]
     internal static void EnableSourceNameQueue(int capacity)
@@ -45,6 +52,7 @@ internal static partial class Program
     {
         if (ids.Length % sizeof(uint) != 0) throw new InvalidDataException("Truncated Revit name scan index.");
         geometryWorker = null;
+        pendingGeometryWorker = false;
         nameWorker = new(MemoryMarshal.Cast<byte, uint>(ids.AsSpan()).ToArray().ToHashSet(), namesAndCaptionsOnly);
     }
 
@@ -75,7 +83,7 @@ internal static partial class Program
     }
 
     [JSImport("geometryConfigure", "operation")]
-    private static partial bool ConfigureGeometryQueue(string schema, bool includeDetailLevels);
+    private static partial bool ConfigureGeometryQueue(string? schema, bool includeDetailLevels);
 
     [JSImport("geometrySubmit", "operation")]
     private static partial int SubmitGeometryPacket(byte[] packet);
