@@ -29,6 +29,9 @@
   <PropertyGroup Condition="'$(IOExtendParallelDowngradeGzip)' == 'true'">
     <DefineConstants>$(DefineConstants);IOEXTEND_PARALLEL_DOWNGRADE_GZIP</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(IOExtendDowngradePayloadCache)' == 'true'">
+    <DefineConstants>$(DefineConstants);IOEXTEND_DOWNGRADE_PAYLOAD_CACHE</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(TargetFramework)' == 'net11.0' and '$(RunAOTCompilation)' == 'true' and '$(DowngradeSource)' == '' and '$(RvtIOPartitionScratch)' != 'false'">
     <EmccExtraLDFlags>$(EmccExtraLDFlags) -Wl,--wrap=sgen_alloc_os_memory_aligned -Wl,--wrap=sgen_free_os_memory</EmccExtraLDFlags>
   </PropertyGroup>

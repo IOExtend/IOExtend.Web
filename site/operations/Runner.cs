@@ -47,6 +47,42 @@ internal static partial class Runner
     [JSExport]
     internal static string Run(string tool, string arguments) => Run(tool, arguments, ifcScratch: false, directScratch: false);
 
+#if IOEXTEND_DOWNGRADE_PAYLOAD_CACHE
+    private static string payloadCacheStats = "{}";
+
+    [JSExport]
+    internal static string RunDowngradeWithPayloadCache(string arguments)
+    {
+        payloadCacheStats = "{}";
+        RvtIO.Writing.DowngradeWriter.CreatePayloadCache = OpenPayloadCache;
+        RvtIO.Writing.DowngradeWriter.PayloadCacheCompleted = completed =>
+        {
+            payloadCacheStats = FormattableString.Invariant(
+                $"{completed.BytesStored},{completed.Hits},{completed.BytesReused},{(completed.Failed ? 1 : 0)}");
+        };
+        try { return Run("RvtIO.Cli", arguments); }
+        finally
+        {
+            RvtIO.Writing.DowngradeWriter.CreatePayloadCache = null;
+            RvtIO.Writing.DowngradeWriter.PayloadCacheCompleted = null;
+        }
+    }
+
+    private static RvtIO.Writing.DowngradePayloadCache? OpenPayloadCache()
+    {
+        try
+        {
+            var stream = new FileStream("/scratch/downgrade-payloads", FileMode.Create,
+                FileAccess.ReadWrite, FileShare.None, 128 * 1024);
+            return new RvtIO.Writing.DowngradePayloadCache(stream, 1 << 30);
+        }
+        catch (IOException) { return null; }
+    }
+
+    [JSExport]
+    internal static string PayloadCacheStats() => payloadCacheStats;
+#endif
+
 #if IOEXTEND_PARALLEL_DOWNGRADE_GZIP
     [JSExport]
     internal static string RunDowngradeWithCompression(string arguments, int capacity)

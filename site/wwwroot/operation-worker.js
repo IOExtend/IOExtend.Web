@@ -2,6 +2,8 @@ import { exportFormats, extensionOf, isRevit } from './formats.js';
 import { targetReleases } from './revit-versions.js';
 import { createResultStorage } from './operation-result-storage.js';
 
+const downgradePayloadPath = '/scratch/downgrade-payloads';
+
 function fail(key, values) {
   throw Object.assign(new Error(key), { localized: { key, values } });
 }
@@ -152,22 +154,18 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
       fs.writeFile(profile, new Uint8Array(await response.arrayBuffer()));
       args = ['downgrade', input, '--target-profile', profile, '--output', output, '--report', report];
       if (allowLoss === true) args.push('--allow-loss');
-      if (typeof Runner.RunDowngradeWithCompression === 'function' &&
-          globalThis.crossOriginIsolated && navigator.hardwareConcurrency > 1) {
-        try {
-          const { createGzipPool } = await import('./parallel-gzip/downgrade-gzip-pool.mjs');
-          gzip = await createGzipPool(Math.min(navigator.hardwareConcurrency - 1, 8));
-        } catch (error) {
-          console.warn('Не удалось запустить параллельное сжатие RVT.', error);
-        }
-      }
     } else {
       args = spec.args(input, output);
     }
 
     const write = fs.write;
     fs.write = function (stream, ...args) {
-      const count = write.call(this, stream, ...args);
+      let count;
+      try { count = write.call(this, stream, ...args); }
+      catch (error) {
+        if (stream.path === downgradePayloadPath) throw new fs.ErrnoError(29);
+        throw error;
+      }
       // Some writers save a temporary sibling and rename it after a successful write.
       if (count > 0 && stream.path.startsWith('/result/') &&
           progress.phase !== 'report' && stream.path !== report) {
@@ -181,12 +179,27 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
       fs.read = function (stream, ...args) {
         if (progress.phase === 'write' && stream.path === output && !stream.isWrite)
           stage('verify');
-        return read.call(this, stream, ...args);
+        try { return read.call(this, stream, ...args); }
+        catch (error) {
+          if (stream.path === downgradePayloadPath) throw new fs.ErrnoError(29);
+          throw error;
+        }
       };
     }
     const ifcScratch = revitIfc && scratchDirectory && typeof Runner.RunIfcWithScratch === 'function';
-    const scratchPaths = ifcScratch ? ['/scratch/partitions', '/scratch/export'] : [];
+    const cacheAvailable = downgrade && scratchDirectory && typeof Runner.RunDowngradeWithPayloadCache === 'function';
+    const scratchPaths = ifcScratch ? ['/scratch/partitions', '/scratch/export'] : cacheAvailable ? [downgradePayloadPath] : [];
     localStorage = await createResultStorage(fs, output, scratchDirectory, downgrade ? 24 : 2, scratchPaths, downgrade);
+    const cachePayloads = cacheAvailable && localStorage;
+    if (downgrade && !cachePayloads && typeof Runner.RunDowngradeWithCompression === 'function' &&
+        globalThis.crossOriginIsolated && navigator.hardwareConcurrency > 1) {
+      try {
+        const { createGzipPool } = await import('./parallel-gzip/downgrade-gzip-pool.mjs');
+        gzip = await createGzipPool(Math.min(navigator.hardwareConcurrency - 1, 8));
+      } catch (error) {
+        console.warn('Не удалось запустить параллельное сжатие RVT.', error);
+      }
+    }
     stage(downgrade ? 'plan' : 'decode');
     const argumentsJson = JSON.stringify(args);
     let response;
@@ -207,6 +220,16 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
       finally {
         for (const path of scratchPaths) {
           if (fs.analyzePath(path).exists) fs.unlink(path);
+        }
+      }
+    } else if (cachePayloads) {
+      fs.mkdir('/scratch');
+      try { response = Runner.RunDowngradeWithPayloadCache(argumentsJson); }
+      finally {
+        try {
+          if (fs.analyzePath(downgradePayloadPath).exists) fs.unlink(downgradePayloadPath);
+        } catch (error) {
+          console.warn('Не удалось сразу удалить временный кэш даунгрейда.', error);
         }
       }
     } else if (downgrade && gzip) {

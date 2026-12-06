@@ -7,6 +7,7 @@ param(
     [Alias('ExportLargeHeap')] [switch] $LargeHeap,
     [string] $IOViewerSource,
     [string] $ParallelDowngradeGzipWasm,
+    [switch] $DowngradePayloadCache,
     [bool] $RvtIOPartitionScratch = $true
 )
 
@@ -47,6 +48,7 @@ Publish-Tool 'revit-downgrade' @(
     "-p:DowngradeSource=$((Resolve-Path -LiteralPath $DowngradeSource).Path)"
     "-p:IOExtendLargeOperationHeap=$($LargeHeap.IsPresent.ToString().ToLowerInvariant())"
     if ($ParallelDowngradeGzipWasm) { '-p:IOExtendParallelDowngradeGzip=true' }
+    if ($DowngradePayloadCache.IsPresent) { '-p:IOExtendDowngradePayloadCache=true' }
 )
 if ($ParallelDowngradeGzipWasm) {
     $gzipFolder = Join-Path $siteRoot 'parallel-gzip'
