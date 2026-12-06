@@ -29,6 +29,9 @@
   <PropertyGroup Condition="'$(IOExtendParallelDowngradeGzip)' == 'true'">
     <DefineConstants>$(DefineConstants);IOEXTEND_PARALLEL_DOWNGRADE_GZIP</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(IOExtendParallelDowngradeRecords)' == 'true' and '$(DowngradeSource)' != ''">
+    <DefineConstants>$(DefineConstants);IOEXTEND_PARALLEL_DOWNGRADE_RECORDS</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(RvtIOExactZlibHeaders)' != ''">
     <DefineConstants>$(DefineConstants);RVTIO_EXACT_ZLIB</DefineConstants>
     <EmccExtraLDFlags>$(EmccExtraLDFlags) -I&quot;$(RvtIOExactZlibHeaders)&quot;</EmccExtraLDFlags>

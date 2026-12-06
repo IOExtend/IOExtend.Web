@@ -47,10 +47,11 @@ function mountInput(fs, directory, file, onRead, windowSize) {
   return path;
 }
 
-export async function runOperation(dotnet, { file, format, target, scratchDirectory, allowLoss }) {
+export async function runOperation(dotnet, { file, format, target, scratchDirectory, allowLoss }, useRecordWorkers = false) {
   let memoryError;
   let localStorage;
   let gzip;
+  let records;
   try {
     const downgrade = format === 'downgrade';
     const probe = format === 'revit-version';
@@ -58,6 +59,7 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
     if (!file.size || (downgrade || probe ? !isRevit(file.name) : !spec))
       fail('invalidOperation');
     const revitIfc = isRevit(file.name) && (format === 'ifc' || format === 'ifc-parameters');
+    const recordWorkers = eligibleRecordWorkerCount(downgrade && useRecordWorkers, file.size);
 
     let progress = {};
     let bytesRead = 0;
@@ -76,8 +78,7 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
 
     stage('runtime');
     const builder = !probe && isRevit(file.name)
-      ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS',
-        revitIfc && scratchDirectory ? 'soft-heap-limit=512m,nursery-size=32m' : 'soft-heap-limit=512m')
+      ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', garbageCollectorParams(revitIfc && scratchDirectory, recordWorkers))
       : dotnet;
     const runtime = await builder.withModuleConfig({
       printErr(message) {
@@ -92,8 +93,29 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
     let scratchReadBytes = 0;
     let scratchWrites = 0;
     let scratchWrittenBytes = 0;
+    function heapRange(address, count) {
+      const start = address >>> 0;
+      const bytes = runtime.localHeapViewU8().subarray(start, start + count);
+      if (bytes.length !== count) throw new RangeError('Invalid WebAssembly buffer.');
+      return bytes;
+    }
     runtime.setModuleImports('operation', {
       reportProgress: stage,
+      recordConfigure(source, sourceLength, target, targetLength, latest, latestLength, dropped, droppedLength, sourceWidth, release) {
+        return records?.configure({
+          source: heapRange(source, sourceLength).slice(),
+          target: heapRange(target, targetLength).slice(),
+          latest: heapRange(latest, latestLength).slice(),
+          dropped: heapRange(dropped, droppedLength).slice(),
+          sourceWidth, release,
+        }) ?? false;
+      },
+      recordSubmit(address, count) {
+        return records?.submit(heapRange(address, count)) ?? -1;
+      },
+      recordCollect(ticket, address, count) {
+        return records?.collect(ticket, heapRange(address, count)) ?? -1;
+      },
       gzipSubmit(address, count) {
         const start = address >>> 0;
         const input = runtime.localHeapViewU8().subarray(start, start + count);
@@ -191,7 +213,16 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
     const scratchPaths = ifcScratch ? ['/scratch/partitions', '/scratch/export'] : cacheAvailable ? [downgradePayloadPath] : [];
     localStorage = await createResultStorage(fs, output, scratchDirectory, downgrade ? 24 : 2, scratchPaths, downgrade);
     const cachePayloads = cacheAvailable && localStorage;
-    if (downgrade && !cachePayloads && typeof Runner.RunDowngradeWithCompression === 'function' &&
+    if (downgrade && !cachePayloads && typeof Runner.RunDowngradeWithRecordWorkers === 'function' &&
+        recordWorkers > 0) {
+      try {
+        const { createRecordPool } = await import('./downgrade-record-pool.js');
+        records = await createRecordPool(recordWorkers);
+      } catch (error) {
+        console.warn('Не удалось запустить параллельную обработку записей RVT.', error);
+      }
+    }
+    if (downgrade && !cachePayloads && !records && typeof Runner.RunDowngradeWithCompression === 'function' &&
         globalThis.crossOriginIsolated && navigator.hardwareConcurrency > 1) {
       try {
         const { createGzipPool } = await import('./parallel-gzip/downgrade-gzip-pool.mjs');
@@ -232,6 +263,9 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
           console.warn('Не удалось сразу удалить временный кэш даунгрейда.', error);
         }
       }
+    } else if (downgrade && records) {
+      response = Runner.RunDowngradeWithRecordWorkers(argumentsJson, records.capacity);
+      console.info('RVT RECORD WORKERS ' + JSON.stringify(records.stats()));
     } else if (downgrade && gzip) {
       response = Runner.RunDowngradeWithCompression(argumentsJson, gzip.capacity);
     } else {
@@ -265,8 +299,21 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
       ? { localized: { key: 'operationMemory' }, diagnostics: memoryError ?? message }
       : { error: error?.localized ? undefined : message, localized: error?.localized ?? (!message ? { key: 'processFailed' } : undefined) });
   } finally {
+    records?.stop();
     gzip?.stop();
     try { localStorage?.close(); }
     catch (error) { console.warn('Не удалось закрыть временные файлы операции.', error); }
   }
+}
+
+function eligibleRecordWorkerCount(enabled, size) {
+  if (!enabled || !globalThis.crossOriginIsolated || size < 64 * 1024 * 1024) return 0;
+  const budget = navigator.deviceMemory >= 8 ? 4 : 2;
+  return Math.max(0, Math.min(budget, (navigator.hardwareConcurrency || 1) - 1));
+}
+
+function garbageCollectorParams(directIfc, recordWorkers) {
+  if (directIfc) return 'soft-heap-limit=512m,nursery-size=32m';
+  // Leave address space for the final compound-file checks after the writer finishes.
+  return recordWorkers > 0 ? 'soft-heap-limit=384m' : 'soft-heap-limit=512m';
 }

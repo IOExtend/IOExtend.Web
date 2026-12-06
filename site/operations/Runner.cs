@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices.JavaScript;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
@@ -20,6 +21,64 @@ using RvtIO;
 internal static partial class Runner
 {
     private static void Main() { }
+
+#if IOEXTEND_PARALLEL_DOWNGRADE_RECORDS
+    private static RvtIO.Writing.DowngradeRecordBatch.Converter? recordConverter;
+
+    [JSExport]
+    internal static string RunDowngradeWithRecordWorkers(string arguments, int capacity)
+    {
+        if (capacity is < 1 or > 8) throw new ArgumentOutOfRangeException(nameof(capacity));
+        var previous = RvtIO.Writing.DowngradeWriter.RecordQueue;
+        RvtIO.Writing.DowngradeWriter.RecordQueue = new BrowserRecordQueue(capacity);
+        try { return Run("RvtIO.Cli", arguments); }
+        finally { RvtIO.Writing.DowngradeWriter.RecordQueue = previous; }
+    }
+
+    [JSExport]
+    internal static void ConfigureRecordWorker(byte[] source, byte[] target, byte[] latest, byte[] dropped, int sourceWidth, int release)
+    {
+        if (dropped.Length % sizeof(ulong) != 0) throw new InvalidDataException("Truncated omitted owner list.");
+        recordConverter = new(source, target, latest, MemoryMarshal.Cast<byte, ulong>(dropped.AsSpan()).ToArray(), sourceWidth, release);
+    }
+
+    [JSExport]
+    internal static byte[] RewriteRecordBatch(byte[] bytes) =>
+        (recordConverter ?? throw new InvalidOperationException("Record worker has no conversion schema.")).Rewrite(bytes);
+
+    private sealed class BrowserRecordQueue(int capacity) : RvtIO.Writing.DowngradeRecordBatch.IQueue
+    {
+        public int Capacity { get; } = capacity;
+
+        public unsafe bool Configure(byte[] source, byte[] target, byte[] latest, ulong[] dropped, int sourceWidth, int release)
+        {
+            fixed (byte* from = source, to = target, catalog = latest)
+            fixed (ulong* owners = dropped)
+                return ConfigureRecordWorkers((int)from, source.Length, (int)to, target.Length, (int)catalog, latest.Length,
+                    (int)owners, checked(dropped.Length * sizeof(ulong)), sourceWidth, release);
+        }
+
+        public unsafe int Submit(ReadOnlySpan<byte> input)
+        {
+            fixed (byte* address = input) return SubmitRecords((int)address, input.Length);
+        }
+
+        public unsafe int Collect(int ticket, Span<byte> output)
+        {
+            fixed (byte* address = output) return CollectRecords(ticket, (int)address, output.Length);
+        }
+    }
+
+    [JSImport("recordConfigure", "operation")]
+    private static partial bool ConfigureRecordWorkers(int source, int sourceLength, int target, int targetLength,
+        int latest, int latestLength, int dropped, int droppedLength, int sourceWidth, int release);
+
+    [JSImport("recordSubmit", "operation")]
+    private static partial int SubmitRecords(int address, int length);
+
+    [JSImport("recordCollect", "operation")]
+    private static partial int CollectRecords(int ticket, int address, int length);
+#endif
 
 #if RVTIO_EXACT_ZLIB
     [JSExport]

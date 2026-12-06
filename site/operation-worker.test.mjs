@@ -49,6 +49,7 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
         Runner: {
           ReadRevitVersion() { return 2026; },
           RunDowngradeWithCompression: options.runWithCompression,
+          RunDowngradeWithRecordWorkers: options.runWithRecordWorkers,
           RunDowngradeWithPayloadCache: options.runWithPayloadCache,
           Run(tool, args) {
             options.onRun?.(tool, JSON.parse(args));
@@ -68,7 +69,7 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
     withModuleConfig() { return this; },
     async create() { return runtime; },
   };
-  await runOperation(dotnet, { file, format, target: options.target, allowLoss: options.allowLoss });
+  await runOperation(dotnet, { file, format, target: options.target, allowLoss: options.allowLoss }, options.enableRecordWorkers);
   const result = messages.at(-1);
   if (response.exitCode !== 0) return result;
   assert.ok(result?.file instanceof File, JSON.stringify(result));
@@ -137,10 +138,12 @@ for (const allowLoss of [undefined, true, 'true']) {
 test('uses the serial downgrade when shared browser memory is unavailable', async t => {
   t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(1)));
   let ran = false;
-  await run(t, 'model.rvt', 'downgrade', MiB, undefined, undefined, {
+  await run(t, 'model.rvt', 'downgrade', 96 * MiB, undefined, undefined, {
     target: 2024,
     onRun() { ran = true; },
+    enableRecordWorkers: true,
     runWithCompression() { assert.fail('Started shared-memory compression without isolation'); },
+    runWithRecordWorkers() { assert.fail('Started record workers without isolation'); },
   });
   assert.ok(ran);
 });

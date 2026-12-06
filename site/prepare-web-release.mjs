@@ -35,6 +35,15 @@ if (gzipPresent.some(Boolean)) {
   if (!gzipPresent.every(Boolean)) throw new Error('The parallel gzip worker and its WASM module must be published together.');
   entries.push(...gzipAssets);
 }
+const recordAssets = ['downgrade-record-worker.js', 'downgrade-record-pool.js'];
+const recordPresent = await Promise.all(recordAssets.map(file => readFile(join(root, file)).then(() => true, error => {
+  if (error.code === 'ENOENT') return false;
+  throw error;
+})));
+const withRecordWorkers = recordPresent.every(Boolean);
+if (recordPresent.some(Boolean) && !withRecordWorkers)
+  throw new Error('Both RVT record worker assets must be published together.');
+if (withRecordWorkers) entries.push(...recordAssets);
 const optional = await Promise.all(paged.map(file => readFile(join(root, file)).catch(error => {
   if (error.code === 'ENOENT') return null;
   throw error;
@@ -54,9 +63,10 @@ const runtimeImports = {
   'reader.js': './_framework/dotnet.js',
   'export-worker.js': './model-export/_framework/dotnet.js',
   'downgrade-worker.js': './revit-downgrade/_framework/dotnet.js',
+  ...(withRecordWorkers ? { 'downgrade-record-worker.js': './revit-downgrade/_framework/dotnet.js' } : {}),
 };
 const loaders = new Map();
-for (const specifier of Object.values(runtimeImports)) {
+for (const specifier of new Set(Object.values(runtimeImports))) {
   const name = specifier.slice(2);
   const bytes = await readFile(join(root, name)).catch(error => {
     if (error.code === 'ENOENT' && name.includes('/_framework/')) return null;
@@ -89,10 +99,13 @@ if (/^export const threaded = true;?$/m.test(profile)) {
 if (fastSource) {
   if (!optional[1]) throw new Error('The fast reader requires the paged fallback.');
   const fast = await installFastReader(fastSource);
-  const isolation = await readFile(new URL('./wwwroot/thread-isolation.js', import.meta.url));
-  await writeAsset(join(root, 'thread-isolation.js'), isolation);
   profile += "\nexport const fastReader = '" + fast + "'\n";
 }
+if (fastSource || withRecordWorkers) {
+  const isolation = await readFile(new URL('./wwwroot/thread-isolation.js', import.meta.url));
+  await writeAsset(join(root, 'thread-isolation.js'), isolation);
+}
+if (withRecordWorkers) profile += '\nexport const recordWorkers = true;\n';
 assets.set('reader-profile.js', Buffer.from(profile));
 
 const digest = createHash('sha256').update(template);

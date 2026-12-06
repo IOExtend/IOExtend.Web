@@ -7,6 +7,7 @@ param(
     [Alias('ExportLargeHeap')] [switch] $LargeHeap,
     [string] $IOViewerSource,
     [string] $ParallelDowngradeGzipWasm,
+    [switch] $ParallelDowngradeRecords,
     [string] $DowngradeInflateZlibHeaders,
     [switch] $DowngradePayloadCache,
     [bool] $RvtIOPartitionScratch = $true
@@ -58,6 +59,7 @@ Publish-Tool 'revit-downgrade' @(
     "-p:DowngradeSource=$((Resolve-Path -LiteralPath $DowngradeSource).Path)"
     "-p:IOExtendLargeOperationHeap=$($LargeHeap.IsPresent.ToString().ToLowerInvariant())"
     if ($ParallelDowngradeGzipWasm) { '-p:IOExtendParallelDowngradeGzip=true' }
+    if ($ParallelDowngradeRecords.IsPresent) { '-p:IOExtendParallelDowngradeRecords=true' }
     if ($DowngradeInflateZlibHeaders) { "-p:RvtIOExactZlibHeaders=$DowngradeInflateZlibHeaders" }
     if ($DowngradePayloadCache.IsPresent) { '-p:IOExtendDowngradePayloadCache=true' }
 )
@@ -69,6 +71,11 @@ if ($ParallelDowngradeGzipWasm) {
         Copy-Item -LiteralPath (Join-Path $gzipSource $script) -Destination $gzipFolder -Force
     }
     Copy-Item -LiteralPath $ParallelDowngradeGzipWasm -Destination (Join-Path $gzipFolder 'compress-member.wasm') -Force
+}
+if ($ParallelDowngradeRecords.IsPresent) {
+    foreach ($script in @('downgrade-record-worker.js', 'downgrade-record-pool.js')) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../parallel/records/$script") -Destination $siteRoot -Force
+    }
 }
 
 node (Join-Path $PSScriptRoot '../prepare-web-release.mjs') $siteRoot
