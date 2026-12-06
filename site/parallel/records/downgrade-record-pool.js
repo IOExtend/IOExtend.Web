@@ -1,6 +1,8 @@
 const inputLimit = 2 * 1024 * 1024;
 const outputLimit = 4 * 1024 * 1024;
 const timeout = 30_000;
+const rewrite = 0;
+const setDropped = 3;
 
 export async function createRecordPool(capacity) {
   const slots = [];
@@ -9,6 +11,8 @@ export async function createRecordPool(capacity) {
   let completed = 0;
   let failed = 0;
   let inputBytes = 0;
+  let inspectionBatches = 0;
+  let inspectionBytes = 0;
 
   function stop() {
     for (const slot of slots) slot.worker.terminate();
@@ -17,7 +21,7 @@ export async function createRecordPool(capacity) {
   try {
     for (let i = 0; i < capacity; i++) {
       const shared = {
-        state: new Int32Array(new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT)),
+        state: new Int32Array(new SharedArrayBuffer(5 * Int32Array.BYTES_PER_ELEMENT)),
         input: new Uint8Array(new SharedArrayBuffer(inputLimit)),
         output: new Uint8Array(new SharedArrayBuffer(outputLimit)),
       };
@@ -46,6 +50,19 @@ export async function createRecordPool(capacity) {
     throw error;
   }
 
+  function send({ state, input }, bytes, mode) {
+    input.set(bytes);
+    Atomics.store(state, 1, bytes.length);
+    Atomics.store(state, 4, mode);
+    Atomics.store(state, 0, 1);
+    Atomics.notify(state, 0);
+  }
+
+  function release(state) {
+    Atomics.store(state, 0, 0);
+    Atomics.notify(state, 0);
+  }
+
   return {
     capacity,
     configure(schemas) {
@@ -63,19 +80,35 @@ export async function createRecordPool(capacity) {
       }
       return true;
     },
-    submit(bytes) {
+    setDropped(bytes) {
+      if (bytes.length > inputLimit || slots.some(({ state }) => Atomics.load(state, 0) !== 0)) {
+        failed++;
+        return false;
+      }
+      for (const slot of slots) send(slot, bytes, setDropped);
+      for (const { state } of slots) {
+        Atomics.wait(state, 0, 1, timeout);
+        if (Atomics.load(state, 0) !== 2 || Atomics.load(state, 2) !== 0) {
+          failed++;
+          return false;
+        }
+        release(state);
+      }
+      return true;
+    },
+    submit(bytes, mode) {
       const ticket = slots.findIndex(({ state }) => Atomics.load(state, 0) === 0);
       if (ticket < 0 || bytes.length > inputLimit) {
         failed++;
         return -1;
       }
-      const { state, input } = slots[ticket];
-      input.set(bytes);
-      Atomics.store(state, 1, bytes.length);
-      Atomics.store(state, 0, 1);
-      Atomics.notify(state, 0);
+      send(slots[ticket], bytes, mode);
       submitted++;
       inputBytes += bytes.length;
+      if (mode !== rewrite) {
+        inspectionBatches++;
+        inspectionBytes += bytes.length;
+      }
       return ticket;
     },
     collect(ticket, destination) {
@@ -90,12 +123,11 @@ export async function createRecordPool(capacity) {
         destination.set(output.subarray(0, size));
         completed++;
       } else failed++;
-      Atomics.store(state, 0, 0);
-      Atomics.notify(state, 0);
+      release(state);
       return size;
     },
     stats() {
-      return { configured, submitted, completed, failed, inputBytes,
+      return { configured, submitted, completed, failed, inputBytes, inspectionBatches, inspectionBytes,
         workerWasmBytes: slots.map(({ state }) => Atomics.load(state, 3) >>> 0) };
     },
     stop,

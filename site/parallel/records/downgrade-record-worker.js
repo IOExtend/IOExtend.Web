@@ -20,7 +20,7 @@ self.onmessage = async ({ data }) => {
     for (;;) {
       Atomics.wait(state, 0, 0);
       if (Atomics.load(state, 0) !== 1) throw new Error('Unexpected RVT record worker state.');
-      const batch = runner.RewriteRecordBatch(input.slice(0, Atomics.load(state, 1)));
+      const batch = runner.ProcessRecordBatch(input.slice(0, Atomics.load(state, 1)), Atomics.load(state, 4));
       if (batch.length > output.length) throw new RangeError('RVT record batch exceeds its output buffer.');
       output.set(batch);
       Atomics.store(state, 2, batch.length);

@@ -43,8 +43,24 @@ internal static partial class Runner
     }
 
     [JSExport]
-    internal static byte[] RewriteRecordBatch(byte[] bytes) =>
-        (recordConverter ?? throw new InvalidOperationException("Record worker has no conversion schema.")).Rewrite(bytes);
+    internal static byte[] ProcessRecordBatch(byte[] bytes, int mode)
+    {
+        var converter = recordConverter ?? throw new InvalidOperationException("Record worker has no conversion schema.");
+        switch ((RvtIO.Writing.DowngradeRecordBatch.Operation)mode)
+        {
+            case RvtIO.Writing.DowngradeRecordBatch.Operation.Rewrite:
+                return converter.Rewrite(bytes);
+            case RvtIO.Writing.DowngradeRecordBatch.Operation.Inspect:
+                return converter.Inspect(bytes, includeReferences: false);
+            case RvtIO.Writing.DowngradeRecordBatch.Operation.InspectWithReferences:
+                return converter.Inspect(bytes, includeReferences: true);
+            case RvtIO.Writing.DowngradeRecordBatch.Operation.SetDropped when bytes.Length % sizeof(ulong) == 0:
+                converter.SetDropped(MemoryMarshal.Cast<byte, ulong>(bytes.AsSpan()).ToArray());
+                return [];
+            default:
+                throw new InvalidDataException("Invalid RVT record batch command.");
+        }
+    }
 
     private sealed class BrowserRecordQueue(int capacity) : RvtIO.Writing.DowngradeRecordBatch.IQueue
     {
@@ -58,9 +74,15 @@ internal static partial class Runner
                     (int)owners, checked(dropped.Length * sizeof(ulong)), sourceWidth, release);
         }
 
-        public unsafe int Submit(ReadOnlySpan<byte> input)
+        public unsafe bool SetDropped(ulong[] dropped)
         {
-            fixed (byte* address = input) return SubmitRecords((int)address, input.Length);
+            fixed (ulong* address = dropped)
+                return SetRecordWorkerDrops((int)address, checked(dropped.Length * sizeof(ulong)));
+        }
+
+        public unsafe int Submit(ReadOnlySpan<byte> input, RvtIO.Writing.DowngradeRecordBatch.Operation mode)
+        {
+            fixed (byte* address = input) return SubmitRecords((int)address, input.Length, (int)mode);
         }
 
         public unsafe int Collect(int ticket, Span<byte> output)
@@ -73,8 +95,11 @@ internal static partial class Runner
     private static partial bool ConfigureRecordWorkers(int source, int sourceLength, int target, int targetLength,
         int latest, int latestLength, int dropped, int droppedLength, int sourceWidth, int release);
 
+    [JSImport("recordSetDropped", "operation")]
+    private static partial bool SetRecordWorkerDrops(int address, int length);
+
     [JSImport("recordSubmit", "operation")]
-    private static partial int SubmitRecords(int address, int length);
+    private static partial int SubmitRecords(int address, int length, int mode);
 
     [JSImport("recordCollect", "operation")]
     private static partial int CollectRecords(int ticket, int address, int length);

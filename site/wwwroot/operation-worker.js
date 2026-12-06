@@ -110,8 +110,11 @@ export async function runOperation(dotnet, { file, format, target, scratchDirect
           sourceWidth, release,
         }) ?? false;
       },
-      recordSubmit(address, count) {
-        return records?.submit(heapRange(address, count)) ?? -1;
+      recordSetDropped(address, count) {
+        return records?.setDropped(heapRange(address, count)) ?? false;
+      },
+      recordSubmit(address, count, mode) {
+        return records?.submit(heapRange(address, count), mode) ?? -1;
       },
       recordCollect(ticket, address, count) {
         return records?.collect(ticket, heapRange(address, count)) ?? -1;
