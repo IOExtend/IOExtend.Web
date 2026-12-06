@@ -121,6 +121,7 @@ self.onmessage = async ({ data }) => {
     const runtime = revit
       ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', rvtGcParams)
       : dotnet;
+    if (revit && scratch.length === 2) runtime.withEnvironmentVariable('RVTIO_COMPACT_FACE_ARCHIVE', '1');
     const { getAssemblyExports, getConfig, localHeapViewU8, Module, setModuleImports } = await runtime.create();
     if (threaded)
       console.debug('IOExtend shared heap', localHeapViewU8().buffer instanceof SharedArrayBuffer);

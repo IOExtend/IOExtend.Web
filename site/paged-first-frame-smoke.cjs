@@ -6,8 +6,11 @@ const { chromium } = require('playwright');
 
 const [url, model, timeoutSeconds = '1800'] = process.argv.slice(2);
 const timeout = Number(timeoutSeconds) * 1000;
+const archiveLimit = process.env.IOEXTEND_MAX_FACE_ARCHIVE_BYTES;
 assert(url && model && Number.isSafeInteger(timeout) && timeout > 0,
   'Usage: node paged-first-frame-smoke.cjs <site-url> <local-rvt> [timeout-seconds]');
+assert(archiveLimit === undefined || (Number.isSafeInteger(Number(archiveLimit)) && Number(archiveLimit) > 0),
+  'IOEXTEND_MAX_FACE_ARCHIVE_BYTES must be a positive integer.');
 
 async function main() {
   // A fresh persistent profile gives OPFS its normal quota and starts with an empty model cache.
@@ -26,6 +29,7 @@ async function main() {
     const externalOrigins = new Set();
     let scene;
     let memory;
+    let releasedPartitions;
     context.on('request', request => {
       const requested = new URL(request.url());
       if (/^https?:$/.test(requested.protocol) && requested.origin !== origin)
@@ -35,8 +39,10 @@ async function main() {
     });
     page.on('console', message => {
       const line = message.text();
-      if (line.startsWith('IOExtend scene ')) scene = JSON.parse(line.slice('IOExtend scene '.length));
+      if (line.startsWith('IOExtend scene {')) scene = JSON.parse(line.slice('IOExtend scene '.length));
       if (line.startsWith('IOExtend memory ')) memory = JSON.parse(line.slice('IOExtend memory '.length));
+      if (line.startsWith('IOExtend partitions released '))
+        releasedPartitions = JSON.parse(line.slice('IOExtend partitions released '.length));
     });
     await page.goto(url);
     await page.evaluate(() => {
@@ -102,9 +108,14 @@ async function main() {
     assert.equal(scene?.errors, 0);
     assert.equal(render.elements, scene.elements);
     assert(render.pages > 0 && render.draws > 0 && render.triangles > 0 && render.propertyRead);
+    if (archiveLimit !== undefined) {
+      const bytes = releasedPartitions?.scratchBytes;
+      assert(bytes > 0 && bytes <= Number(archiveLimit),
+        `Expected an OPFS face archive of at most ${archiveLimit} bytes, got ${bytes}.`);
+    }
     assert(await frame.locator('#ioviewer-message').isHidden());
     const timing = await page.evaluate(() => window.pagedSmoke);
-    console.log(JSON.stringify({ ...timing, scene, render, memory }));
+    console.log(JSON.stringify({ ...timing, scene, render, memory, releasedPartitions }));
   } finally {
     try {
       await context?.close();
