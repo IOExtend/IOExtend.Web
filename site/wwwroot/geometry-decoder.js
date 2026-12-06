@@ -21,6 +21,16 @@ self.onmessage = async ({ data }) => {
     if ('schema' in data) {
       runner.ConfigureSourceGeometryWorker(data.schema, data.includeDetailLevels);
       Atomics.store(state, 0, 0);
+    } else if ('nameIds' in data) {
+      runner.ConfigureSourceNameWorker(data.nameIds, data.namesAndCaptionsOnly);
+      Atomics.store(state, 0, 0);
+    } else if (data.scanNames) {
+      const names = runner.ScanSourceNames(input.subarray(0, Atomics.load(state, 1)));
+      if (names.length > output.length) throw new RangeError('Revit name reply exceeded its slot.');
+      output.set(names);
+      Atomics.store(state, 1, names.length);
+      Atomics.store(state, 2, runtime.localHeapViewU8().byteLength);
+      Atomics.store(state, 0, 2);
     } else {
       const body = runner.DecodeSourceGeometryPacket(input.slice(0, Atomics.load(state, 1)));
       if (body.length > output.length - 16) throw new RangeError('Revit geometry reply exceeded its slot.');

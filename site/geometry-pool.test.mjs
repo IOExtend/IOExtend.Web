@@ -15,11 +15,14 @@ function fakeWorkers(t, fail = false) {
         this.onmessage({ data: { ready: true } });
       } else if ('schema' in data) {
         Atomics.store(this.slot.state, 0, 0);
+      } else if ('nameIds' in data) {
+        this.nameIds = data.nameIds;
+        Atomics.store(this.slot.state, 0, 0);
       } else if (fail) {
         Atomics.store(this.slot.state, 0, -1);
       } else {
         this.slot.output[0] = this.slot.input[0];
-        Atomics.store(this.slot.state, 1, 16);
+        Atomics.store(this.slot.state, 1, data.scanNames ? 4 : 16);
         Atomics.store(this.slot.state, 2, 1234);
         Atomics.store(this.slot.state, 0, 2);
       }
@@ -78,4 +81,23 @@ test('the geometry bridge starts workers with the viewer loader and stops them a
   bridge.imports.geometryStop();
   assert.ok(workers.every(worker => worker.terminated));
   assert.equal(bridge.imports.geometrySubmit(Uint8Array.of(1)), -1);
+});
+
+test('the viewer reuses the geometry workers and accepts a four-byte name reply', async t => {
+  const workers = fakeWorkers(t);
+  const bridge = createGeometryBridge({ withResourceLoader() {} }, 2);
+  t.after(bridge.close);
+  const heap = Uint8Array.of(0, 41, 42);
+  await bridge.start({ EnableSourceGeometryQueue() {}, EnableSourceNameQueue() {} }, () => heap.length, () => heap);
+
+  assert.ok(bridge.imports.geometryConfigure('{}', false));
+  bridge.imports.geometryStop();
+  assert.ok(workers.every(worker => !worker.terminated));
+  const ids = Uint8Array.of(1, 0, 0, 0);
+  assert.ok(bridge.imports.nameConfigure(ids, true));
+  assert.ok(workers.every(worker => worker.nameIds === ids));
+  const ticket = bridge.imports.nameSubmit(1, 2);
+  assert.deepEqual(bridge.imports.nameCollect(ticket), Uint8Array.of(41, 0, 0, 0));
+  bridge.imports.nameStop();
+  assert.ok(workers.every(worker => worker.terminated));
 });

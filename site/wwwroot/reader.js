@@ -243,7 +243,7 @@ self.onmessage = async ({ data }) => {
     self.postMessage({ progress: { percent: 5, key: 'view.check' } });
     nextContainerReport = performance.now() + 500;
     const { Program } = exports;
-    if (geometry) await geometry.start(Program, () => localHeapViewU8().byteLength);
+    if (geometry) await geometry.start(Program, () => localHeapViewU8().byteLength, localHeapViewU8);
     if (decoders) await decoders.connect(Program, localHeapViewU8);
     const bytes = scratch.length === 2 && typeof Program.OpenPagedModel === 'function'
       ? await Program.OpenPagedModel(file.name, file.size)

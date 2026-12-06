@@ -59,28 +59,32 @@ export async function createGeometryPool(capacity, binary, loader) {
     stop();
   }
 
-  return {
-    configure(schema, includeDetailLevels) {
-      if (stopped) return false;
-      try {
-        for (const { state, worker } of slots) {
-          Atomics.store(state, 0, 3);
-          worker.postMessage({ schema, includeDetailLevels });
-        }
-      } catch {
+  function configure(message) {
+    if (stopped) return false;
+    try {
+      for (const { state, worker } of slots) {
+        Atomics.store(state, 0, 3);
+        worker.postMessage(message);
+      }
+    } catch {
+      fail();
+      return false;
+    }
+    for (const { state } of slots) {
+      Atomics.wait(state, 0, 3, timeout);
+      if (Atomics.load(state, 0) !== 0) {
         fail();
         return false;
       }
-      for (const { state } of slots) {
-        Atomics.wait(state, 0, 3, timeout);
-        if (Atomics.load(state, 0) !== 0) {
-          fail();
-          return false;
-        }
-      }
-      return true;
-    },
-    submit(bytes) {
+    }
+    return true;
+  }
+
+  return {
+    configure: (schema, includeDetailLevels) => configure({ schema, includeDetailLevels }),
+    configureNames: (nameIds, namesAndCaptionsOnly) => configure({ nameIds, namesAndCaptionsOnly }),
+    submit(bytes, scanNames = false) {
+      if (scanNames && bytes.length > inputLimit) return -1;
       if (stopped) return -1;
       const ticket = slots.findIndex(({ state }) => Atomics.load(state, 0) === 0);
       if (ticket < 0 || bytes.length > inputLimit) {
@@ -91,7 +95,7 @@ export async function createGeometryPool(capacity, binary, loader) {
       input.set(bytes);
       Atomics.store(state, 1, bytes.length);
       Atomics.store(state, 0, 1);
-      try { worker.postMessage({ decode: true }); }
+      try { worker.postMessage({ decode: true, scanNames }); }
       catch {
         fail();
         return -1;
@@ -99,14 +103,14 @@ export async function createGeometryPool(capacity, binary, loader) {
       submitted++;
       return ticket;
     },
-    collect(ticket) {
+    collect(ticket, minimum = 16) {
       if (stopped) return new Uint8Array(0);
       const { state, output } = slots[ticket];
       const started = performance.now();
       Atomics.wait(state, 0, 1, timeout);
       waitMs += performance.now() - started;
       const size = Atomics.load(state, 1);
-      if (Atomics.load(state, 0) !== 2 || size < 16 || size > output.length) {
+      if (Atomics.load(state, 0) !== 2 || size < minimum || size > output.length) {
         fail();
         return new Uint8Array(0);
       }
@@ -117,7 +121,8 @@ export async function createGeometryPool(capacity, binary, loader) {
       return reply;
     },
     stats() {
-      return { capacity, submitted, completed, failures, waitMs, workerWasmBytes };
+      const workerBytes = stopped ? workerWasmBytes : slots.map(({ state }) => Atomics.load(state, 2) >>> 0);
+      return { capacity, submitted, completed, failures, waitMs, workerWasmBytes: workerBytes };
     },
     stop,
   };
@@ -127,6 +132,9 @@ export function createGeometryBridge(builder, capacity, loader) {
   let binary;
   let pool;
   let heapBytes;
+  let heapView;
+  let geometryReported = false;
+  let nameStart;
   builder.withResourceLoader((type, name, url, integrity) => {
     if (type !== 'dotnetwasm') return null;
     const response = fetch(url, { integrity });
@@ -134,14 +142,24 @@ export function createGeometryBridge(builder, capacity, loader) {
     return response;
   });
 
-  function close(mainWasmBytesAtStop) {
+  function reportGeometry(active, mainWasmBytesAtStop) {
+    if (geometryReported) return;
+    geometryReported = true;
+    console.debug('IOExtend geometry pool ' + JSON.stringify({ ...active.stats(), mainWasmBytesAtStop }));
+  }
+
+  function close() {
     const active = pool;
     if (!active) return;
     pool = undefined;
     active.stop();
-    console.debug('IOExtend geometry pool ' + JSON.stringify({
-      ...active.stats(), mainWasmBytesAtStop,
-    }));
+    const mainWasmBytesAtStop = heapBytes?.();
+    reportGeometry(active, mainWasmBytesAtStop);
+    if (nameStart) {
+      const stats = active.stats();
+      for (const field of ['submitted', 'completed', 'failures', 'waitMs']) stats[field] -= nameStart[field];
+      console.debug('IOExtend name pool ' + JSON.stringify({ ...stats, mainWasmBytesAtStop }));
+    }
   }
 
   return {
@@ -149,19 +167,40 @@ export function createGeometryBridge(builder, capacity, loader) {
       geometryConfigure: (schema, includeDetailLevels) => pool?.configure(schema, includeDetailLevels) ?? false,
       geometrySubmit: bytes => pool?.submit(bytes) ?? -1,
       geometryCollect: ticket => pool?.collect(ticket) ?? new Uint8Array(0),
-      geometryStop: () => close(heapBytes?.()),
+      geometryStop() {
+        if (!heapView) close();
+        else if (pool) reportGeometry(pool, heapBytes?.());
+      },
+      nameConfigure(ids, namesAndCaptionsOnly) {
+        if (!pool || !heapView) return false;
+        reportGeometry(pool, heapBytes?.());
+        nameStart = pool.stats();
+        return pool.configureNames(ids, namesAndCaptionsOnly);
+      },
+      nameSubmit(address, length) {
+        if (!pool || !heapView) return -1;
+        const start = address >>> 0;
+        const bytes = heapView().subarray(start, start + length);
+        return bytes.length === length ? pool.submit(bytes, true) : -1;
+      },
+      nameCollect: ticket => pool?.collect(ticket, 4) ?? new Uint8Array(0),
+      nameStop: close,
     },
-    async start(coordinator, getHeapBytes) {
+    async start(coordinator, getHeapBytes, getHeapView) {
       if (typeof coordinator.EnableSourceGeometryQueue !== 'function') return;
       heapBytes = getHeapBytes;
       try {
         pool = await createGeometryPool(capacity, await binary, loader);
         coordinator.EnableSourceGeometryQueue(capacity);
+        if (getHeapView && typeof coordinator.EnableSourceNameQueue === 'function') {
+          coordinator.EnableSourceNameQueue(capacity);
+          heapView = getHeapView;
+        }
       } catch (error) {
         close();
         console.warn('Could not start the Revit geometry worker pool.', error);
       }
     },
-    close: () => close(),
+    close,
   };
 }
