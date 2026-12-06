@@ -3,6 +3,8 @@ import { targetReleases } from './revit-versions.js';
 import { formatNumber, hasTranslation, localize, message, t } from './i18n.js';
 import { createScratch, disposeScratch } from './scratch-directory.js';
 
+export const sourceGeometryWorkers = new URLSearchParams(location.search).get('geometryWorkers') === '4' ? 4 : 0;
+
 const byId = id => document.getElementById(id);
 const app = byId('app');
 const workspace = byId('workspace');
@@ -334,7 +336,9 @@ function runWorker(job, data, onProgress) {
       }
       else finish(resolve, result);
     };
-    try { worker.postMessage(data); }
+    try {
+      worker.postMessage(job.mode === 'export' && sourceGeometryWorkers ? { ...data, sourceGeometryWorkers } : data);
+    }
     catch (error) { finish(reject, error); }
   });
 }

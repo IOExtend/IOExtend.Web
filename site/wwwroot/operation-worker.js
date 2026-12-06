@@ -47,11 +47,20 @@ function mountInput(fs, directory, file, onRead, windowSize) {
   return path;
 }
 
-export async function runOperation(dotnet, { file, format, sceneFormats, target, scratchDirectory, allowLoss }, useRecordWorkers = false) {
+export async function runOperation(dotnet, { file, format, sceneFormats, target, scratchDirectory, allowLoss, sourceGeometryWorkers }, useRecordWorkers = false) {
   let memoryError;
   let localStorage;
   let gzip;
   let records;
+  let geometryPool;
+  function closeGeometryPool() {
+    const pool = geometryPool;
+    if (!pool) return;
+    geometryPool = undefined;
+    pool.stop();
+    console.debug('IOExtend geometry pool ' + JSON.stringify(pool.stats()));
+  }
+
   try {
     const downgrade = format === 'downgrade';
     const probe = format === 'revit-version';
@@ -70,6 +79,10 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       if (sceneSpecs.some(item => item?.tool !== 'RevitScene')) fail('invalidOperation');
     }
     const recordWorkers = eligibleRecordWorkerCount(downgrade && useRecordWorkers, file.size);
+    const geometryWorkers = revitScene && scratchDirectory && globalThis.crossOriginIsolated &&
+      Number.isInteger(sourceGeometryWorkers) && sourceGeometryWorkers > 0
+      ? Math.max(0, Math.min(sourceGeometryWorkers, 8, (navigator.hardwareConcurrency || 1) - 1))
+      : 0;
 
     let progress = {};
     let resultIndex = 0;
@@ -100,6 +113,15 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     const exportBuilder = scratchDirectory && (revitIfc || revitScene)
       ? builder.withEnvironmentVariable('RVTIO_COMPACT_FACE_ARCHIVE', '1')
       : builder;
+    let geometryBinary;
+    if (geometryWorkers) {
+      exportBuilder.withResourceLoader((type, name, url, integrity) => {
+        if (type !== 'dotnetwasm') return null;
+        const response = fetch(url, { integrity });
+        geometryBinary = response.then(result => result.clone().blob()).catch(() => null);
+        return response;
+      });
+    }
     const runtime = await exportBuilder.withModuleConfig({
       printErr(message) {
         const line = String(message);
@@ -121,6 +143,10 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     }
     runtime.setModuleImports('operation', {
       reportProgress: stage,
+      geometryConfigure: (schema, includeDetailLevels) => geometryPool?.configure(schema, includeDetailLevels) ?? false,
+      geometrySubmit: bytes => geometryPool?.submit(bytes) ?? -1,
+      geometryCollect: ticket => geometryPool?.collect(ticket) ?? new Uint8Array(0),
+      geometryStop: closeGeometryPool,
       recordConfigure(source, sourceLength, target, targetLength, latest, latestLength, dropped, droppedLength, sourceWidth, release) {
         return records?.configure({
           source: heapRange(source, sourceLength).slice(),
@@ -179,6 +205,16 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       publish();
     }, (largeWindow ? 4096 : 64) * 1024);
     const { Runner } = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
+    if (geometryWorkers && typeof Runner.EnableSourceGeometryQueue === 'function') {
+      try {
+        const { createGeometryPool } = await import('./geometry-pool.js');
+        geometryPool = await createGeometryPool(geometryWorkers, await geometryBinary);
+        Runner.EnableSourceGeometryQueue(geometryWorkers);
+      } catch (error) {
+        closeGeometryPool();
+        console.warn('Could not start the Revit geometry worker pool.', error);
+      }
+    }
     if (probe) {
       const version = Runner.ReadRevitVersion(input);
       self.postMessage({ version, bytesRead });
@@ -372,6 +408,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       ? { localized: { key: 'operationMemory' }, diagnostics: memoryError ?? message }
       : { error: error?.localized ? undefined : message, localized: error?.localized ?? (!message ? { key: 'processFailed' } : undefined) });
   } finally {
+    closeGeometryPool();
     records?.stop();
     gzip?.stop();
     try { localStorage?.close(); }

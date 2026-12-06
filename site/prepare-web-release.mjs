@@ -23,6 +23,15 @@ const entries = [
   'brand/avatar.png', 'brand/banner.png', 'brand/voxel-building.png',
 ];
 const paged = ['mesh-pages-worker.js', 'paged-storage.js', 'paged-viewer.html'];
+const geometryPoolAssets = ['geometry-pool.js', 'geometry-decoder.js'];
+const geometryPoolPresent = await Promise.all(geometryPoolAssets.map(file => readFile(join(root, file)).then(() => true, error => {
+  if (error.code === 'ENOENT') return false;
+  throw error;
+})));
+const withGeometryPool = geometryPoolPresent.every(Boolean);
+if (geometryPoolPresent.some(Boolean) && !withGeometryPool)
+  throw new Error('Both Revit geometry pool assets must be published together.');
+if (withGeometryPool) entries.push(...geometryPoolAssets);
 const parallelProfile = /^export \* as decoders from '\.\/reader-decoders\.js';?$/m;
 if (parallelProfile.test(await readFile(join(root, 'reader-profile.js'), 'utf8'))) entries.push('reader-decoders.js');
 const gzipAssets = ['compress-worker.js', 'downgrade-gzip-pool.mjs', 'compress-member.wasm']
@@ -62,6 +71,7 @@ if (optional[1]) {
 const runtimeImports = {
   'reader.js': './_framework/dotnet.js',
   'export-worker.js': './model-export/_framework/dotnet.js',
+  ...(withGeometryPool ? { 'geometry-decoder.js': './model-export/_framework/dotnet.js' } : {}),
   'downgrade-worker.js': './revit-downgrade/_framework/dotnet.js',
   ...(withRecordWorkers ? { 'downgrade-record-worker.js': './revit-downgrade/_framework/dotnet.js' } : {}),
 };
@@ -101,11 +111,12 @@ if (fastSource) {
   const fast = await installFastReader(fastSource);
   profile += "\nexport const fastReader = '" + fast + "'\n";
 }
-if (fastSource || withRecordWorkers) {
+if (fastSource || withRecordWorkers || withGeometryPool) {
   const isolation = await readFile(new URL('./wwwroot/thread-isolation.js', import.meta.url));
   await writeAsset(join(root, 'thread-isolation.js'), isolation);
 }
 if (withRecordWorkers) profile += '\nexport const recordWorkers = true;\n';
+if (withGeometryPool) profile += '\nexport const parallelSourceGeometry = true;\n';
 assets.set('reader-profile.js', Buffer.from(profile));
 
 const digest = createHash('sha256').update(template);

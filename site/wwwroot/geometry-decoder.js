@@ -1,0 +1,43 @@
+import { dotnet } from './model-export/_framework/dotnet.js';
+
+let slot;
+let runtime;
+let runner;
+
+self.onmessage = async ({ data }) => {
+  try {
+    if (data.slot) {
+      slot = data.slot;
+      const builder = dotnet.withEnvironmentVariable('MONO_GC_PARAMS', 'soft-heap-limit=128m');
+      if (data.binary) builder.withResourceLoader(type => type === 'dotnetwasm'
+        ? Promise.resolve(new Response(data.binary, { headers: { 'Content-Type': 'application/wasm' } }))
+        : null);
+      runtime = await builder.create();
+      ({ Runner: runner } = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName));
+      self.postMessage({ ready: true });
+      return;
+    }
+    const { state, input, output } = slot;
+    if ('schema' in data) {
+      runner.ConfigureSourceGeometryWorker(data.schema, data.includeDetailLevels);
+      Atomics.store(state, 0, 0);
+    } else {
+      const body = runner.DecodeSourceGeometryPacket(input.slice(0, Atomics.load(state, 1)));
+      if (body.length > output.length - 16) throw new RangeError('Revit geometry reply exceeded its slot.');
+      // The existing reader expects four length-prefixed shards. Only the first is occupied.
+      new DataView(output.buffer).setInt32(0, body.length, true);
+      output.set(body, 4);
+      output.fill(0, 4 + body.length, 16 + body.length);
+      Atomics.store(state, 1, 16 + body.length);
+      Atomics.store(state, 2, runtime.localHeapViewU8().byteLength);
+      Atomics.store(state, 0, 2);
+    }
+    Atomics.notify(state, 0);
+  } catch (error) {
+    if (slot) {
+      Atomics.store(slot.state, 0, -1);
+      Atomics.notify(slot.state, 0);
+    }
+    self.postMessage({ error: String(error) });
+  }
+};

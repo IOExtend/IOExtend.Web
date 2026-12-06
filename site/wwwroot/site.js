@@ -1,6 +1,6 @@
 import { formatNumber, lang, localize, message, setupLanguage, t } from './i18n.js';
 import { extensionOf, isRevit } from './formats.js';
-import { isModelSelectionLocked, selectModelFile } from './operations.js';
+import { isModelSelectionLocked, selectModelFile, sourceGeometryWorkers } from './operations.js';
 import * as readerProfile from './reader-profile.js';
 import { cleanAbandonedScratch, createScratch, disposeScratch } from './scratch-directory.js';
 
@@ -25,7 +25,8 @@ const readerStartupTimeout = 60_000;
 const fastOpenIdleTimeout = 25_000;
 const fastReaderMaxBytes = 50 * 1024 * 1024;
 const fastReaderSupported = fastReader && navigator.deviceMemory >= 8 && navigator.hardwareConcurrency >= 5;
-const useViewerIsolation = threaded || fastReaderSupported || readerProfile.recordWorkers === true;
+const useViewerIsolation = threaded || fastReaderSupported || readerProfile.recordWorkers === true ||
+  sourceGeometryWorkers > 0 && readerProfile.parallelSourceGeometry === true;
 
 function canPreview(file) {
   return isRevit(file.name) || extensionOf(file.name) === '.nwc';
