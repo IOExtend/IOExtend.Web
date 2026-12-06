@@ -21,6 +21,14 @@ internal static partial class Runner
 {
     private static void Main() { }
 
+#if RVTIO_EXACT_ZLIB
+    [JSExport]
+    internal static string ExactZlibCounts() => $"{ExactZlibCount(1)},{ExactZlibCount(0)}";
+
+    [System.Runtime.InteropServices.DllImport("RvtInflateMember", EntryPoint = "rvtio_exact_zlib_count")]
+    private static extern uint ExactZlibCount(int accepted);
+#endif
+
 #if !MODEL_EXPORT
     [JSExport]
     internal static int ReadRevitVersion(string path)

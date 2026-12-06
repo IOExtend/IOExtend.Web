@@ -29,6 +29,13 @@
   <PropertyGroup Condition="'$(IOExtendParallelDowngradeGzip)' == 'true'">
     <DefineConstants>$(DefineConstants);IOEXTEND_PARALLEL_DOWNGRADE_GZIP</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(RvtIOExactZlibHeaders)' != ''">
+    <DefineConstants>$(DefineConstants);RVTIO_EXACT_ZLIB</DefineConstants>
+    <EmccExtraLDFlags>$(EmccExtraLDFlags) -I&quot;$(RvtIOExactZlibHeaders)&quot;</EmccExtraLDFlags>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(RvtIOExactZlibHeaders)' != ''">
+    <NativeFileReference Include="$(MSBuildProjectDirectory)/RvtInflateMember.c" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(IOExtendDowngradePayloadCache)' == 'true'">
     <DefineConstants>$(DefineConstants);IOEXTEND_DOWNGRADE_PAYLOAD_CACHE</DefineConstants>
   </PropertyGroup>

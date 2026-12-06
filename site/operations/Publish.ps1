@@ -7,6 +7,7 @@ param(
     [Alias('ExportLargeHeap')] [switch] $LargeHeap,
     [string] $IOViewerSource,
     [string] $ParallelDowngradeGzipWasm,
+    [string] $DowngradeInflateZlibHeaders,
     [switch] $DowngradePayloadCache,
     [bool] $RvtIOPartitionScratch = $true
 )
@@ -23,6 +24,15 @@ if ($ParallelDowngradeGzipWasm) {
     $ParallelDowngradeGzipWasm = (Resolve-Path -LiteralPath $ParallelDowngradeGzipWasm).Path
     if (!(Test-Path -LiteralPath $ParallelDowngradeGzipWasm -PathType Leaf)) {
         throw 'ParallelDowngradeGzipWasm must point to a compiled compression module.'
+    }
+}
+if ($DowngradeInflateZlibHeaders) {
+    if (!$LargeHeap) { throw 'Native downgrade decompression requires the large-operation AOT build.' }
+    $DowngradeInflateZlibHeaders = (Resolve-Path -LiteralPath $DowngradeInflateZlibHeaders).Path
+    foreach ($header in @('zlib.h', 'zconf.h')) {
+        if (!(Test-Path -LiteralPath (Join-Path $DowngradeInflateZlibHeaders $header) -PathType Leaf)) {
+            throw "Missing $header in $DowngradeInflateZlibHeaders."
+        }
     }
 }
 
@@ -48,6 +58,7 @@ Publish-Tool 'revit-downgrade' @(
     "-p:DowngradeSource=$((Resolve-Path -LiteralPath $DowngradeSource).Path)"
     "-p:IOExtendLargeOperationHeap=$($LargeHeap.IsPresent.ToString().ToLowerInvariant())"
     if ($ParallelDowngradeGzipWasm) { '-p:IOExtendParallelDowngradeGzip=true' }
+    if ($DowngradeInflateZlibHeaders) { "-p:RvtIOExactZlibHeaders=$DowngradeInflateZlibHeaders" }
     if ($DowngradePayloadCache.IsPresent) { '-p:IOExtendDowngradePayloadCache=true' }
 )
 if ($ParallelDowngradeGzipWasm) {
