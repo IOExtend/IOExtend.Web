@@ -78,3 +78,106 @@ export function bufferScratchFile(file, budget) {
     },
   };
 }
+
+// Cache archive pages after the shared in-memory scratch budget is exhausted.
+const pageBytes = 64 * 1024;
+const pageLimit = 128;
+
+export function cacheSceneScratch(file) {
+  const pages = new Map();
+  let length = 0;
+  let storedLength = 0;
+  let lastPage;
+
+  function flushPage(page) {
+    if (page.dirtyEnd <= page.dirtyStart) return;
+    for (let from = page.dirtyStart; from < page.dirtyEnd;) {
+      const written = file.write(page.bytes.subarray(from, page.dirtyEnd), { at: page.start + from });
+      if (written <= 0) throw new Error('view.scratchFailed');
+      from += written;
+      storedLength = Math.max(storedLength, page.start + from);
+    }
+    page.dirtyStart = pageBytes;
+    page.dirtyEnd = 0;
+  }
+
+  function flushPages() {
+    for (const page of pages.values()) flushPage(page);
+  }
+
+  function getPage(start, preserve) {
+    if (lastPage?.start === start) return lastPage;
+    let page = pages.get(start);
+    if (page) {
+      pages.delete(start);
+    } else {
+      let bytes;
+      if (pages.size === pageLimit) {
+        const oldest = pages.values().next().value;
+        flushPage(oldest);
+        pages.delete(oldest.start);
+        bytes = oldest.bytes;
+      } else {
+        bytes = new Uint8Array(pageBytes);
+      }
+      if (preserve) {
+        const existing = Math.min(pageBytes, Math.max(0, storedLength - start));
+        for (let copied = 0; copied < existing;) {
+          const read = file.read(bytes.subarray(copied, existing), { at: start + copied });
+          if (read <= 0) throw new Error('view.scratchFailed');
+          copied += read;
+        }
+        bytes.fill(0, existing);
+      }
+      page = { start, bytes, dirtyStart: pageBytes, dirtyEnd: 0 };
+    }
+    pages.set(start, page);
+    return lastPage = page;
+  }
+
+  return {
+    read(bytes, { at }) {
+      const count = Math.min(bytes.byteLength, Math.max(0, length - at));
+      for (let copied = 0; copied < count;) {
+        const inside = at % pageBytes;
+        const page = getPage(at - inside, true);
+        const part = Math.min(count - copied, pageBytes - inside);
+        bytes.set(page.bytes.subarray(inside, inside + part), copied);
+        copied += part;
+        at += part;
+      }
+      return count;
+    },
+    write(bytes, { at }) {
+      const count = bytes.byteLength;
+      for (let copied = 0; copied < count;) {
+        const inside = at % pageBytes;
+        const part = Math.min(count - copied, pageBytes - inside);
+        const page = getPage(at - inside, part !== pageBytes);
+        page.bytes.set(bytes.subarray(copied, copied + part), inside);
+        page.dirtyStart = Math.min(page.dirtyStart, inside);
+        page.dirtyEnd = Math.max(page.dirtyEnd, inside + part);
+        copied += part;
+        at += part;
+      }
+      if (count) length = Math.max(length, at);
+      return count;
+    },
+    truncate(size) {
+      if (size !== 0) flushPages();
+      file.truncate(size);
+      pages.clear();
+      lastPage = undefined;
+      length = storedLength = size;
+    },
+    commit() { flushPages(); },
+    flush() {
+      flushPages();
+      file.flush?.();
+    },
+    close() {
+      try { flushPages(); }
+      finally { file.close(); }
+    },
+  };
+}
