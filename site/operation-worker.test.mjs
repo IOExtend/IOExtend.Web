@@ -123,15 +123,18 @@ for (const [format, withScratch, parameters] of [
   ['glb', true, 'soft-heap-limit=512m,nursery-size=16m'],
   ['obj', true, 'soft-heap-limit=512m,nursery-size=16m'],
   ['html', false, 'soft-heap-limit=512m'],
+  ['ifc', true, 'soft-heap-limit=512m,nursery-size=32m'],
   ['ifc-parameters', true, 'soft-heap-limit=512m,nursery-size=32m'],
 ]) {
-  test(`Revit ${format} sets GC parameters with scratch storage ${withScratch}`, async t => {
+  test(`Revit ${format} configures the runtime with scratch storage ${withScratch}`, async t => {
     const configuration = [];
     await run(t, 'model.rvt', format, MiB, undefined, undefined, {
       scratchDirectory: withScratch ? {} : undefined,
       onEnvironmentVariable: (name, value) => configuration.push([name, value]),
     });
-    assert.deepEqual(configuration, [['MONO_GC_PARAMS', parameters]]);
+    const expected = [['MONO_GC_PARAMS', parameters]];
+    if (withScratch) expected.push(['RVTIO_COMPACT_FACE_ARCHIVE', '1']);
+    assert.deepEqual(configuration, expected);
   });
 }
 
