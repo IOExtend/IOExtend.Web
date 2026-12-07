@@ -1,3 +1,4 @@
+import { cacheSceneScratch } from './reader-scratch.js';
 import { scratchUnavailable } from './scratch-directory.js';
 
 const resultPageSize = 256 * 1024;
@@ -201,7 +202,9 @@ export async function createResultStorage(fs, output, directory, slotsNeeded, sc
     if (!slot) return node;
     slot.used = true;
     mapped.set(node, slot);
-    if (isScratch) slot.buffered = bufferScratchWrites(slot.handle);
+    if (isScratch) slot.buffered = path === '/scratch/export'
+      ? cacheSceneScratch(slot.handle)
+      : bufferScratchWrites(slot.handle);
     else if (bufferResults) slot.buffered = bufferResult(slot.handle);
     const handle = slot.buffered ?? slot.handle;
     const { setattr } = node.node_ops;

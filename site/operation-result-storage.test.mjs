@@ -151,9 +151,9 @@ test('operation scratch uses OPFS and can be cleared before downloading the resu
   assert.deepEqual([...new Uint8Array(await (await storage.result('result.rvt')).arrayBuffer())], [3]);
 });
 
-test('scratch batches neighbouring writes and reads pending bytes and sparse gaps', async t => {
+test('partition scratch batches neighbouring writes and reads pending bytes and sparse gaps', async t => {
   const { fs, directory, handles } = fakeStorage(t);
-  const path = '/scratch/export';
+  const path = '/scratch/partitions';
   const storage = await createResultStorage(fs, output, directory, 1, [path]);
   const node = fs.mknod(path, 1);
   function write(at, values) {
@@ -182,6 +182,32 @@ test('scratch batches neighbouring writes and reads pending bytes and sparse gap
   node.node_ops.setattr(node, { size: distant + 2 });
   assert.deepEqual(read(distant, 2), [11, 12]);
   storage.close();
+});
+
+test('export scratch keeps rewrites to separate archive pages pending', async t => {
+  const { fs, directory, handles } = fakeStorage(t);
+  const path = '/scratch/export';
+  const storage = await createResultStorage(fs, output, directory, 1, [path]);
+  const { stream_ops: stream } = fs.mknod(path, 1);
+  const distant = 512 * 1024 + 5;
+  stream.write(null, Uint8Array.of(1, 2), 0, 2, 0);
+  stream.write(null, Uint8Array.of(3), 0, 1, distant);
+  stream.write(null, Uint8Array.of(4), 0, 1, 0);
+
+  const result = new Uint8Array(2);
+  assert.equal(stream.read(null, result, 0, 2, 0), 2);
+  assert.deepEqual([...result], [4, 2]);
+  assert.equal(stream.read(null, result, 0, 2, distant - 1), 2);
+  assert.deepEqual([...result], [0, 3]);
+  assert.equal(handles[0].writeCount, 0);
+
+  stream.fsync();
+  assert.equal(handles[0].writeCount, 2);
+  assert.equal(handles[0].size, distant + 1);
+  fs.unlink(path);
+  storage.close();
+  assert.equal(handles[0].size, 0);
+  assert.equal(handles[0].closeCount, 1);
 });
 
 test('an unavailable OPFS handle closes the earlier handles before falling back', async t => {
