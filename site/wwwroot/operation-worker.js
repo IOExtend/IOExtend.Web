@@ -193,7 +193,10 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       publish();
     }, (largeWindow ? 4096 : 64) * 1024);
     const { Runner } = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
-    if (geometry) await geometry.start(Runner);
+    if (geometry) {
+      const getHeap = typeof runtime.localHeapViewU8 === 'function' ? () => runtime.localHeapViewU8() : undefined;
+      await geometry.start(Runner, getHeap && (() => getHeap().byteLength), getHeap);
+    }
     if (probe) {
       const version = Runner.ReadRevitVersion(input);
       self.postMessage({ version, bytesRead });

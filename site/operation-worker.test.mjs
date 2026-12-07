@@ -68,11 +68,14 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
   };
   const runtime = {
     Module: { FS: fs },
-    setModuleImports() {},
+    setModuleImports(_module, imports) { options.onImports?.(imports); },
+    localHeapViewU8: options.getHeap,
     getConfig() { return {}; },
     async getAssemblyExports() {
       return {
         Runner: {
+          EnableSourceGeometryQueue: options.enableGeometry,
+          EnableSourceNameQueue: options.enableNames,
           ReadRevitVersion() { return 2026; },
           RunIfcFromSource: options.onIfcSource && (args => {
             options.onIfcSource(JSON.parse(args));
@@ -100,11 +103,13 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
       return this;
     },
     withModuleConfig() { return this; },
+    withResourceLoader() { return this; },
     async create() { return runtime; },
   };
   await runOperation(dotnet, {
     file, format, target: options.target, allowLoss: options.allowLoss,
     scratchDirectory: options.scratchDirectory, sceneFormats: options.sceneFormats,
+    sourceGeometryWorkers: options.sourceGeometryWorkers,
   }, options.enableRecordWorkers);
   const result = messages.at(-1);
   if (response.exitCode !== 0 || options.sceneFormats) return result;
@@ -161,6 +166,55 @@ for (const format of ['html', 'glb', 'obj']) {
     assert.deepEqual(slices, [[0, 4 * MiB]]);
   });
 }
+
+test('Revit HTML export lends its current heap to the name workers', async t => {
+  const previousIsolation = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
+  const previousWorker = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: true });
+  t.mock.getter(globalThis, 'navigator', () => ({ hardwareConcurrency: 2 }));
+  t.after(() => {
+    if (previousIsolation) Object.defineProperty(globalThis, 'crossOriginIsolated', previousIsolation);
+    else delete globalThis.crossOriginIsolated;
+    if (previousWorker) Object.defineProperty(globalThis, 'Worker', previousWorker);
+    else delete globalThis.Worker;
+  });
+  Object.defineProperty(globalThis, 'Worker', { configurable: true, value: class {
+    postMessage(message) {
+      if (message.slot) {
+        this.slot = message.slot;
+        this.onmessage({ data: { ready: true } });
+      } else if (message.nameIds) {
+        Atomics.store(this.slot.state, 0, 0);
+      } else {
+        assert.equal(message.scanNames, true);
+        this.slot.output[0] = this.slot.input[0];
+        Atomics.store(this.slot.state, 1, 4);
+        Atomics.store(this.slot.state, 0, 2);
+      }
+    }
+    terminate() {}
+  } });
+
+  let heap = Uint8Array.of(0, 41);
+  let imports;
+  let capacity;
+  await run(t, 'model.rvt', 'html', MiB, undefined, undefined, {
+    scratchDirectory: {},
+    sourceGeometryWorkers: 4,
+    enableGeometry() {},
+    enableNames(count) { capacity = count; },
+    getHeap: () => heap,
+    onImports(value) { imports = value; },
+    onRun() {
+      assert.equal(capacity, 1);
+      heap = Uint8Array.of(0, 42);
+      assert.ok(imports.nameConfigure(Uint8Array.of(1, 0, 0, 0), true));
+      const ticket = imports.nameSubmit(1, 1);
+      assert.deepEqual(imports.nameCollect(ticket), Uint8Array.of(42, 0, 0, 0));
+      imports.nameStop();
+    },
+  });
+});
 
 for (const [format, withScratch, parameters] of [
   ['html', true, 'soft-heap-limit=512m,nursery-size=16m'],
