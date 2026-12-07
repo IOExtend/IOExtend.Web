@@ -6,12 +6,11 @@ function fakeWorkers(t, fail = false) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
   const workers = [];
   Object.defineProperty(globalThis, 'Worker', { configurable: true, value: class {
-    constructor() { workers.push(this); }
+    constructor(url) { this.url = url; workers.push(this); }
 
     postMessage(data) {
       if (data.slot) {
         this.slot = data.slot;
-        this.loader = data.loader;
         this.onmessage({ data: { ready: true } });
       } else if ('schema' in data) {
         Atomics.store(this.slot.state, 0, 0);
@@ -41,6 +40,7 @@ test('geometry replies remain readable after the worker slot is reused', async t
   const workers = fakeWorkers(t);
   const pool = await createGeometryPool(2);
   t.after(() => pool.stop());
+  assert.ok(workers.every(worker => worker.url.pathname.endsWith('/geometry-decoder.js')));
   assert.ok(pool.configure('{}', false));
   const first = pool.submit(Uint8Array.of(41));
   const second = pool.submit(Uint8Array.of(42));
@@ -127,14 +127,13 @@ test('a mismatched geometry destination leaves its bytes intact and stops the po
 
 test('the geometry bridge starts workers with the viewer loader and stops them after the read', async t => {
   const workers = fakeWorkers(t);
-  const loader = 'https://example.test/_framework/dotnet.viewer.js';
   const builder = { withResourceLoader(callback) { assert.equal(typeof callback, 'function'); } };
-  const bridge = createGeometryBridge(builder, 2, loader);
+  const bridge = createGeometryBridge(builder, 2, true);
   t.after(bridge.close);
   let configured;
   await bridge.start({ EnableSourceGeometryQueue(capacity) { configured = capacity; } });
   assert.equal(configured, 2);
-  assert.deepEqual(workers.map(worker => worker.loader), [loader, loader]);
+  assert.ok(workers.every(worker => worker.url.pathname.endsWith('/geometry-reader-decoder.js')));
   assert.ok(bridge.imports.geometryConfigure('{}', false));
   bridge.imports.geometryStop();
   assert.ok(workers.every(worker => worker.terminated));

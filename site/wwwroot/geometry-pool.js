@@ -2,7 +2,8 @@ const inputLimit = 1024 * 1024;
 const outputLimit = 16 * 1024 * 1024 + 16;
 const timeout = 30_000;
 
-export async function createGeometryPool(capacity, binary, loader) {
+export async function createGeometryPool(capacity, binary, useReaderRuntime = false) {
+  const decoder = new URL(useReaderRuntime ? './geometry-reader-decoder.js' : './geometry-decoder.js', import.meta.url);
   const slots = [];
   let stopped = false;
   let submitted = 0;
@@ -29,7 +30,7 @@ export async function createGeometryPool(capacity, binary, loader) {
         input: new Uint8Array(new SharedArrayBuffer(inputLimit)),
         output: new Uint8Array(new SharedArrayBuffer(outputLimit)),
       };
-      const worker = new Worker(new URL('./geometry-decoder.js', import.meta.url), { type: 'module' });
+      const worker = new Worker(decoder, { type: 'module' });
       const ready = new Promise((resolve, reject) => {
         worker.onmessage = ({ data }) => {
           if (data.ready) resolve();
@@ -42,7 +43,7 @@ export async function createGeometryPool(capacity, binary, loader) {
         };
       });
       slots.push({ ...slot, worker, ready });
-      worker.postMessage({ slot, binary, loader });
+      worker.postMessage({ slot, binary });
     }
     let timer;
     try {
@@ -168,7 +169,7 @@ export async function createGeometryPool(capacity, binary, loader) {
   };
 }
 
-export function createGeometryBridge(builder, capacity, loader) {
+export function createGeometryBridge(builder, capacity, useReaderRuntime = false) {
   let binary;
   let pool;
   let heapBytes;
@@ -232,7 +233,7 @@ export function createGeometryBridge(builder, capacity, loader) {
       if (typeof coordinator.EnableSourceGeometryQueue !== 'function') return;
       heapBytes = getHeapBytes;
       try {
-        pool = await createGeometryPool(capacity, await binary, loader);
+        pool = await createGeometryPool(capacity, await binary, useReaderRuntime);
         coordinator.EnableSourceGeometryQueue(capacity);
         if (getHeapView && typeof coordinator.EnableSourceNameQueue === 'function') {
           coordinator.EnableSourceNameQueue(capacity);

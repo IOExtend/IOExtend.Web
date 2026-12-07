@@ -23,14 +23,14 @@ const entries = [
   'brand/avatar.png', 'brand/banner.png', 'brand/voxel-building.png',
 ];
 const paged = ['mesh-pages-worker.js', 'paged-storage.js', 'paged-viewer.html'];
-const geometryPoolAssets = ['geometry-pool.js', 'geometry-decoder.js'];
+const geometryPoolAssets = ['geometry-pool.js', 'geometry-decode-worker.js', 'geometry-decoder.js', 'geometry-reader-decoder.js'];
 const geometryPoolPresent = await Promise.all(geometryPoolAssets.map(file => readFile(join(root, file)).then(() => true, error => {
   if (error.code === 'ENOENT') return false;
   throw error;
 })));
 const withGeometryPool = geometryPoolPresent.every(Boolean);
 if (geometryPoolPresent.some(Boolean) && !withGeometryPool)
-  throw new Error('Both Revit geometry pool assets must be published together.');
+  throw new Error('The Revit geometry pool and both decoder entry points must be published together.');
 if (withGeometryPool) entries.push(...geometryPoolAssets);
 const parallelProfile = /^export \* as decoders from '\.\/reader-decoders\.js';?$/m;
 if (parallelProfile.test(await readFile(join(root, 'reader-profile.js'), 'utf8'))) entries.push('reader-decoders.js');
@@ -71,7 +71,10 @@ if (optional[1]) {
 const runtimeImports = {
   'reader.js': './_framework/dotnet.js',
   'export-worker.js': './model-export/_framework/dotnet.js',
-  ...(withGeometryPool ? { 'geometry-decoder.js': './model-export/_framework/dotnet.js' } : {}),
+  ...(withGeometryPool ? {
+    'geometry-decoder.js': './model-export/_framework/dotnet.js',
+    'geometry-reader-decoder.js': './_framework/dotnet.js',
+  } : {}),
   'downgrade-worker.js': './revit-downgrade/_framework/dotnet.js',
   ...(withRecordWorkers ? { 'downgrade-record-worker.js': './revit-downgrade/_framework/dotnet.js' } : {}),
 };

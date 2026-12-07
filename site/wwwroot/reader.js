@@ -131,8 +131,7 @@ self.onmessage = async ({ data }) => {
       if (capacity > 0) {
         try {
           const { createGeometryBridge } = await import('./geometry-pool.js');
-          const loader = new URL('./_framework/dotnet.js', import.meta.url);
-          geometry = createGeometryBridge(runtime, capacity, loader.href);
+          geometry = createGeometryBridge(runtime, capacity, true);
         } catch (error) {
           console.warn('Could not load the Revit geometry worker pool.', error);
         }
