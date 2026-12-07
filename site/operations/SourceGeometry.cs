@@ -65,9 +65,22 @@ internal static partial class Program
 
     private sealed class GeometryQueue(int capacity) : BrowserSourceGeometry.IQueue
     {
+        private const int MaxReplyLength = 16 * 1024 * 1024 + 16;
+        private byte[] reply = [];
+
         public int Capacity { get; } = capacity;
         public int Submit(byte[] packet) => SubmitGeometryPacket(packet);
         public byte[] Collect(int ticket) => CollectGeometryPacket(ticket);
+
+        public ReadOnlyMemory<byte> CollectBuffered(int ticket)
+        {
+            int length = GetGeometryReplyLength(ticket);
+            if (length == 0) return default;
+            if (reply.Length < length)
+                reply = new byte[Math.Max(length, Math.Min(reply.Length * 2, MaxReplyLength))];
+            return CopyGeometryReply(ticket, reply.AsSpan(0, length)) ? reply.AsMemory(0, length) : default;
+        }
+
         public void Dispose() => StopGeometryQueue();
     }
 
@@ -93,6 +106,12 @@ internal static partial class Program
 
     [JSImport("geometryCollect", "operation")]
     private static partial byte[] CollectGeometryPacket(int ticket);
+
+    [JSImport("geometryReplyLength", "operation")]
+    private static partial int GetGeometryReplyLength(int ticket);
+
+    [JSImport("geometryCopyReply", "operation")]
+    private static partial bool CopyGeometryReply(int ticket, [JSMarshalAs<JSType.MemoryView>] Span<byte> destination);
 
     [JSImport("geometryStop", "operation")]
     private static partial void StopGeometryQueue();

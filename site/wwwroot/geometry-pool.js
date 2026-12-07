@@ -7,6 +7,8 @@ export async function createGeometryPool(capacity, binary, loader) {
   let stopped = false;
   let submitted = 0;
   let completed = 0;
+  let bufferedReplies = 0;
+  let bufferedBytes = 0;
   let failures = 0;
   let waitMs = 0;
   let workerWasmBytes = [];
@@ -80,6 +82,30 @@ export async function createGeometryPool(capacity, binary, loader) {
     return true;
   }
 
+  function waitForReply(ticket, minimum) {
+    if (stopped) return 0;
+    const slot = slots[ticket];
+    if (!slot) {
+      fail();
+      return 0;
+    }
+    const { state, output } = slot;
+    const started = performance.now();
+    Atomics.wait(state, 0, 1, timeout);
+    waitMs += performance.now() - started;
+    const size = Atomics.load(state, 1);
+    if (Atomics.load(state, 0) !== 2 || size < minimum || size > output.length) {
+      fail();
+      return 0;
+    }
+    return size;
+  }
+
+  function releaseReply(state) {
+    Atomics.store(state, 0, 0);
+    completed++;
+  }
+
   return {
     configure: (schema, includeDetailLevels) => configure({ schema, includeDetailLevels }),
     configureNames: (nameIds, namesAndCaptionsOnly) => configure({ nameIds, namesAndCaptionsOnly }),
@@ -104,25 +130,33 @@ export async function createGeometryPool(capacity, binary, loader) {
       return ticket;
     },
     collect(ticket, minimum = 16) {
-      if (stopped) return new Uint8Array(0);
+      const size = waitForReply(ticket, minimum);
+      if (!size) return new Uint8Array(0);
       const { state, output } = slots[ticket];
-      const started = performance.now();
-      Atomics.wait(state, 0, 1, timeout);
-      waitMs += performance.now() - started;
-      const size = Atomics.load(state, 1);
-      if (Atomics.load(state, 0) !== 2 || size < minimum || size > output.length) {
-        fail();
-        return new Uint8Array(0);
-      }
       // The slot is reused as soon as this call returns.
       const reply = output.slice(0, size);
-      Atomics.store(state, 0, 0);
-      completed++;
+      releaseReply(state);
       return reply;
+    },
+    replyLength: ticket => waitForReply(ticket, 16),
+    copyReply(ticket, destination) {
+      if (stopped) return false;
+      const slot = slots[ticket];
+      const size = destination.length;
+      if (!slot || Atomics.load(slot.state, 0) !== 2 || Atomics.load(slot.state, 1) !== size ||
+          size < 16 || size > slot.output.length) {
+        fail();
+        return false;
+      }
+      destination.set(slot.output.subarray(0, size));
+      releaseReply(slot.state);
+      bufferedReplies++;
+      bufferedBytes += size;
+      return true;
     },
     stats() {
       const workerBytes = stopped ? workerWasmBytes : slots.map(({ state }) => Atomics.load(state, 2) >>> 0);
-      return { capacity, submitted, completed, failures, waitMs, workerWasmBytes: workerBytes };
+      return { capacity, submitted, completed, failures, waitMs, bufferedReplies, bufferedBytes, workerWasmBytes: workerBytes };
     },
     stop,
   };
@@ -157,7 +191,7 @@ export function createGeometryBridge(builder, capacity, loader) {
     reportGeometry(active, mainWasmBytesAtStop);
     if (nameStart) {
       const stats = active.stats();
-      for (const field of ['submitted', 'completed', 'failures', 'waitMs']) stats[field] -= nameStart[field];
+      for (const field of ['submitted', 'completed', 'failures', 'waitMs', 'bufferedReplies', 'bufferedBytes']) stats[field] -= nameStart[field];
       console.debug('IOExtend name pool ' + JSON.stringify({ ...stats, mainWasmBytesAtStop }));
     }
   }
@@ -167,6 +201,8 @@ export function createGeometryBridge(builder, capacity, loader) {
       geometryConfigure: (schema, includeDetailLevels) => pool?.configure(schema, includeDetailLevels) ?? false,
       geometrySubmit: bytes => pool?.submit(bytes) ?? -1,
       geometryCollect: ticket => pool?.collect(ticket) ?? new Uint8Array(0),
+      geometryReplyLength: ticket => pool?.replyLength(ticket) ?? 0,
+      geometryCopyReply: (ticket, destination) => pool?.copyReply(ticket, destination) ?? false,
       geometryStop() {
         if (!heapView) close();
         else if (pool) reportGeometry(pool, heapBytes?.());

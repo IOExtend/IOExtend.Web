@@ -67,6 +67,42 @@ test('a failed geometry worker returns an empty reply for local decoding', async
   assert.ok(workers.every(worker => worker.terminated));
 });
 
+test('the geometry bridge copies the exact reply into a reusable destination before releasing the slot', async t => {
+  const workers = fakeWorkers(t);
+  const bridge = createGeometryBridge({ withResourceLoader() {} }, 1);
+  t.after(bridge.close);
+  await bridge.start({ EnableSourceGeometryQueue() {} });
+  const imports = bridge.imports;
+  const buffer = new Uint8Array(24).fill(255);
+  for (const value of [41, 42]) {
+    const ticket = imports.geometrySubmit(Uint8Array.of(value));
+    assert.equal(ticket, 0);
+    const length = imports.geometryReplyLength(ticket);
+    assert.equal(length, 16);
+    assert.equal(Atomics.load(workers[0].slot.state, 0), 2);
+    assert.ok(imports.geometryCopyReply(ticket, buffer.subarray(4, 4 + length)));
+    assert.equal(Atomics.load(workers[0].slot.state, 0), 0);
+    assert.equal(buffer[4], value);
+    assert.deepEqual(buffer.subarray(5, 20), new Uint8Array(15));
+    assert.deepEqual(buffer.subarray(0, 4), Uint8Array.of(255, 255, 255, 255));
+    assert.deepEqual(buffer.subarray(20), Uint8Array.of(255, 255, 255, 255));
+  }
+});
+
+test('a mismatched geometry destination leaves its bytes intact and stops the pool', async t => {
+  const workers = fakeWorkers(t);
+  const pool = await createGeometryPool(1);
+  t.after(pool.stop);
+  const ticket = pool.submit(Uint8Array.of(41));
+  const length = pool.replyLength(ticket);
+  const destination = new Uint8Array(length - 1);
+  assert.equal(pool.copyReply(ticket, destination), false);
+  assert.deepEqual(destination, new Uint8Array(15));
+  assert.equal(pool.stats().completed, 0);
+  assert.equal(pool.stats().failures, 1);
+  assert.ok(workers[0].terminated);
+});
+
 test('the geometry bridge starts workers with the viewer loader and stops them after the read', async t => {
   const workers = fakeWorkers(t);
   const loader = 'https://example.test/_framework/dotnet.viewer.js';
