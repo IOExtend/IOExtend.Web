@@ -15,6 +15,7 @@
     <RvtIOProgressSource Condition="'$(RvtIOProgressSource)' == ''">../RvtIO</RvtIOProgressSource>
     <DefineConstants Condition="'$(RvtIOPartitionScratch)' != 'false'">$(DefineConstants);RVT_PARTITION_SCRATCH</DefineConstants>
     <DefineConstants Condition="'$(_BuildPagedViewer)' == 'true'">$(DefineConstants);LOCAL_MESH_PAGES</DefineConstants>
+    <DefineConstants Condition="'$(IOExtendEarlyGeometry)' == 'true'">$(DefineConstants);EARLY_RVT_GEOMETRY</DefineConstants>
     <DefaultItemExcludes>$(DefaultItemExcludes);operations/**;wwwroot/paged-viewer.html;wwwroot/paged-storage.js</DefaultItemExcludes>
     <DefaultItemExcludes Condition="'$(IOExtendThreaded)' != 'true'">$(DefaultItemExcludes);wwwroot/thread-isolation.js</DefaultItemExcludes>
   </PropertyGroup>

@@ -182,6 +182,10 @@ self.onmessage = async ({ data }) => {
       },
       reportCluster(count) { triangles = count; },
       reportHtml(bytes) { html = viewerPage(bytes); },
+      reportEarlyHtml(bytes) {
+        try { self.postMessage({ earlyHtml: viewerPage(bytes) }); }
+        catch (error) { console.debug('IOExtend preliminary viewer:', error.message); }
+      },
       reportFailure(detail, parallelFailure) {
         failure = Object.assign(new Error(detail), { parallelFailure });
       },
@@ -244,8 +248,9 @@ self.onmessage = async ({ data }) => {
     const { Program } = exports;
     if (geometry) await geometry.start(Program, () => localHeapViewU8().byteLength, localHeapViewU8);
     if (decoders) await decoders.connect(Program, localHeapViewU8);
-    const bytes = scratch.length === 2 && typeof Program.OpenPagedModel === 'function'
-      ? await Program.OpenPagedModel(file.name, file.size)
+    const openPaged = data.earlyPreview && Program.OpenPagedModelWithPreview || Program.OpenPagedModel;
+    const bytes = scratch.length === 2 && typeof openPaged === 'function'
+      ? await openPaged(file.name, file.size)
       : await Program.OpenModel(file.name, file.size, scratch.length === 2);
     if (failure) throw failure;
     if (bytes?.length) html = viewerPage(bytes);
