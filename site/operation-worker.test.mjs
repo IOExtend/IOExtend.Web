@@ -55,11 +55,12 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
   } };
 
   const input = { stream_ops: {} };
+  const profileInput = { stream_ops: {} };
   const fs = {
     mkdir(path) { options.onMkdir?.(path); },
     unlink(path) { options.onUnlink?.(path); },
     writeFile() {},
-    lookupPath() { return { node: input }; },
+    lookupPath(path) { return { node: path.startsWith('/target-profile/') ? profileInput : input }; },
     analyzePath() { return { exists: true }; },
     stat() { return { size: 1 }; },
     readFile() { return Uint8Array.of(1); },
@@ -76,7 +77,13 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
         Runner: {
           EnableSourceGeometryQueue: options.enableGeometry,
           EnableSourceNameQueue: options.enableNames,
-          ReadRevitVersion() { return 2026; },
+          ReadRevitVersion(path) {
+            if (!path.startsWith('/target-profile/')) return 2026;
+            const metadata = new Uint8Array(1);
+            assert.equal(profileInput.stream_ops.read(null, metadata, 0, 1, 0), 1);
+            if (!metadata[0]) throw new Error('Invalid profile metadata.');
+            return 2000 + metadata[0];
+          },
           RunIfcFromSource: options.onIfcSource && (args => {
             options.onIfcSource(JSON.parse(args));
             return JSON.stringify(response);
@@ -107,12 +114,12 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
     async create() { return runtime; },
   };
   await runOperation(dotnet, {
-    file, format, target: options.target, allowLoss: options.allowLoss,
+    file, format, target: options.target, targetProfile: options.targetProfile, allowLoss: options.allowLoss,
     scratchDirectory: options.scratchDirectory, sceneFormats: options.sceneFormats,
     sourceGeometryWorkers: options.sourceGeometryWorkers,
   }, options.enableRecordWorkers);
   const result = messages.at(-1);
-  if (response.exitCode !== 0 || options.sceneFormats) return result;
+  if (response.exitCode !== 0 || options.sceneFormats || options.expectFailure) return result;
   assert.ok(result?.file instanceof File, JSON.stringify(result));
   return slices;
 }
@@ -298,6 +305,48 @@ test('reports downgrade verification when the kernel reads the temporary RVT', a
     },
   });
 });
+
+test('reads the selected local target profile without fetching or buffering the whole file', async t => {
+  t.mock.method(globalThis, 'fetch', () => assert.fail('Fetched a built-in profile.'));
+  const reads = [];
+  const profile = {
+    name: 'template.rvt', size: 80 * MiB,
+    slice(start, end) {
+      reads.push([start, end]);
+      return { start: 24, end: 24 + end - start };
+    },
+  };
+  let ran = false;
+  await run(t, 'model.rvt', 'downgrade', MiB, undefined, undefined, {
+    target: 2024,
+    targetProfile: profile,
+    onRun(tool, args) {
+      ran = true;
+      assert.equal(args[args.indexOf('--target-profile') + 1], '/target-profile/template.rvt');
+      assert.equal(args.includes('--allow-loss'), false);
+    },
+  });
+  assert.ok(ran);
+  assert.deepEqual(reads, [[0, 64 * 1024]]);
+});
+
+for (const [name, bytes] of [
+  ['other-year.rvt', [25]], ['damaged.rvt', [0]], ['empty.rvt', []], ['family.rfa', [24]],
+]) {
+  test(`refuses invalid target profile ${name}`, async t => {
+    t.mock.method(globalThis, 'fetch', () => assert.fail('Fell back to the built-in profile.'));
+    const result = await run(t, 'model.rvt', 'downgrade', MiB, undefined, undefined, {
+      target: 2024,
+      targetProfile: {
+        name, size: bytes.length,
+        slice() { return { start: bytes[0], end: bytes[0] + 1 }; },
+      },
+      onRun() { assert.fail('Started downgrade with an invalid profile.'); },
+      expectFailure: true,
+    });
+    assert.deepEqual(result.localized, { key: 'invalidTargetProfile', values: { year: 2024 } });
+  });
+}
 
 test('uses the serial downgrade when shared browser memory is unavailable', async t => {
   t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(1)));

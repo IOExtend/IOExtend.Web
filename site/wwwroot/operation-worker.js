@@ -47,7 +47,7 @@ function mountInput(fs, directory, file, onRead, windowSize) {
   return path;
 }
 
-export async function runOperation(dotnet, { file, format, sceneFormats, target, scratchDirectory, allowLoss, sourceGeometryWorkers }, useRecordWorkers = false) {
+export async function runOperation(dotnet, { file, format, sceneFormats, target, targetProfile, scratchDirectory, allowLoss, sourceGeometryWorkers }, useRecordWorkers = false) {
   let memoryError;
   let localStorage;
   let gzip;
@@ -196,10 +196,11 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     });
     const fs = runtime.Module.FS;
     const largeWindow = (downgrade && isRevit(file.name)) || revitIfc || revitScene;
-    const input = mountInput(fs, '/input', file, count => {
+    function readInputBytes(count) {
       bytesRead += count;
       publish();
-    }, (largeWindow ? 4096 : 64) * 1024);
+    }
+    const input = mountInput(fs, '/input', file, readInputBytes, (largeWindow ? 4096 : 64) * 1024);
     const { Runner } = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
     if (geometry) {
       const getHeap = typeof runtime.localHeapViewU8 === 'function' ? () => runtime.localHeapViewU8() : undefined;
@@ -220,10 +221,21 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       stage('metadata');
       if (!targetReleases(Runner.ReadRevitVersion(input)).includes(target)) fail('invalidTarget');
       stage('profile');
-      const response = await fetch(new URL(`./profiles/${target}.rvt`, import.meta.url));
-      if (!response.ok) fail('profileFailed', { year: target });
-      const profile = `/result/profile-${target}.rvt`;
-      fs.writeFile(profile, new Uint8Array(await response.arrayBuffer()));
+      let profile;
+      if (targetProfile) {
+        if (!targetProfile.size || extensionOf(targetProfile.name) !== '.rvt')
+          fail('invalidTargetProfile', { year: target });
+        profile = mountInput(fs, '/target-profile', targetProfile, readInputBytes, 64 * 1024);
+        let profileYear;
+        try { profileYear = Runner.ReadRevitVersion(profile); }
+        catch { fail('invalidTargetProfile', { year: target }); }
+        if (profileYear !== target) fail('invalidTargetProfile', { year: target });
+      } else {
+        const response = await fetch(new URL(`./profiles/${target}.rvt`, import.meta.url));
+        if (!response.ok) fail('profileFailed', { year: target });
+        profile = `/result/profile-${target}.rvt`;
+        fs.writeFile(profile, new Uint8Array(await response.arrayBuffer()));
+      }
       args = ['downgrade', input, '--target-profile', profile, '--output', output, '--report', report];
       if (allowLoss === true) args.push('--allow-loss');
     } else {
