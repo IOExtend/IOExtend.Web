@@ -32,7 +32,7 @@ self.onmessage = async ({ data }) => {
       Atomics.store(state, 2, runtime.localHeapViewU8().byteLength);
       Atomics.store(state, 0, 2);
     } else {
-      const body = runner.DecodeSourceGeometryPacket(input.slice(0, Atomics.load(state, 1)));
+      const body = runner.DecodeSourceGeometryPacket(input.subarray(0, Atomics.load(state, 1)));
       if (body.length > output.length - 16) throw new RangeError('Revit geometry reply exceeded its slot.');
       // The existing reader expects four length-prefixed shards. Only the first is occupied.
       new DataView(output.buffer).setInt32(0, body.length, true);

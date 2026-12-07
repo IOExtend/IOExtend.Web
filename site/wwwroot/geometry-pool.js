@@ -6,6 +6,7 @@ export async function createGeometryPool(capacity, binary, loader) {
   const slots = [];
   let stopped = false;
   let submitted = 0;
+  let directInputBytes = 0;
   let completed = 0;
   let bufferedReplies = 0;
   let bufferedBytes = 0;
@@ -118,15 +119,20 @@ export async function createGeometryPool(capacity, binary, loader) {
         return -1;
       }
       const { state, input, worker } = slots[ticket];
-      input.set(bytes);
-      Atomics.store(state, 1, bytes.length);
-      Atomics.store(state, 0, 1);
-      try { worker.postMessage({ decode: true, scanNames }); }
-      catch {
+      const direct = typeof bytes.copyTo === 'function';
+      const size = bytes.length;
+      try {
+        if (direct) bytes.copyTo(input);
+        else input.set(bytes);
+        Atomics.store(state, 1, size);
+        Atomics.store(state, 0, 1);
+        worker.postMessage({ decode: true, scanNames });
+      } catch {
         fail();
         return -1;
       }
       submitted++;
+      if (direct) directInputBytes += size;
       return ticket;
     },
     collect(ticket, minimum = 16) {
@@ -156,7 +162,7 @@ export async function createGeometryPool(capacity, binary, loader) {
     },
     stats() {
       const workerBytes = stopped ? workerWasmBytes : slots.map(({ state }) => Atomics.load(state, 2) >>> 0);
-      return { capacity, submitted, completed, failures, waitMs, bufferedReplies, bufferedBytes, workerWasmBytes: workerBytes };
+      return { capacity, submitted, directInputBytes, completed, failures, waitMs, bufferedReplies, bufferedBytes, workerWasmBytes: workerBytes };
     },
     stop,
   };
@@ -191,7 +197,7 @@ export function createGeometryBridge(builder, capacity, loader) {
     reportGeometry(active, mainWasmBytesAtStop);
     if (nameStart) {
       const stats = active.stats();
-      for (const field of ['submitted', 'completed', 'failures', 'waitMs', 'bufferedReplies', 'bufferedBytes']) stats[field] -= nameStart[field];
+      for (const field of ['submitted', 'directInputBytes', 'completed', 'failures', 'waitMs', 'bufferedReplies', 'bufferedBytes']) stats[field] -= nameStart[field];
       console.debug('IOExtend name pool ' + JSON.stringify({ ...stats, mainWasmBytesAtStop }));
     }
   }

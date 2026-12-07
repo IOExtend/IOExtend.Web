@@ -67,6 +67,28 @@ test('a failed geometry worker returns an empty reply for local decoding', async
   assert.ok(workers.every(worker => worker.terminated));
 });
 
+test('geometry submission copies a managed view into the shared slot before publishing the packet', async t => {
+  const workers = fakeWorkers(t);
+  const pool = await createGeometryPool(1);
+  t.after(pool.stop);
+  const bytes = Uint8Array.of(255, 21, 22, 255);
+  const view = {
+    length: 2,
+    copyTo(destination) {
+      assert.ok(destination.buffer instanceof SharedArrayBuffer);
+      assert.equal(Atomics.load(workers[0].slot.state, 0), 0);
+      destination.set(bytes.subarray(1, 3));
+    },
+  };
+  const ticket = pool.submit(view);
+  bytes.fill(0);
+  assert.equal(ticket, 0);
+  assert.equal(Atomics.load(workers[0].slot.state, 1), 16);
+  assert.deepEqual(workers[0].slot.input.subarray(0, 3), Uint8Array.of(21, 22, 0));
+  assert.equal(pool.collect(ticket)[0], 21);
+  assert.equal(pool.stats().directInputBytes, 2);
+});
+
 test('the geometry bridge copies the exact reply into a reusable destination before releasing the slot', async t => {
   const workers = fakeWorkers(t);
   const bridge = createGeometryBridge({ withResourceLoader() {} }, 1);

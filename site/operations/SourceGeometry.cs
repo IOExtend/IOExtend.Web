@@ -69,7 +69,7 @@ internal static partial class Program
         private byte[] reply = [];
 
         public int Capacity { get; } = capacity;
-        public int Submit(byte[] packet) => SubmitGeometryPacket(packet);
+        public int Submit(Span<byte> packet) => SubmitGeometryPacket(packet);
         public byte[] Collect(int ticket) => CollectGeometryPacket(ticket);
 
         public ReadOnlyMemory<byte> CollectBuffered(int ticket)
@@ -102,7 +102,7 @@ internal static partial class Program
     private static partial bool ConfigureGeometryQueue(string? schema, bool includeDetailLevels);
 
     [JSImport("geometrySubmit", "operation")]
-    private static partial int SubmitGeometryPacket(byte[] packet);
+    private static partial int SubmitGeometryPacket([JSMarshalAs<JSType.MemoryView>] Span<byte> packet);
 
     [JSImport("geometryCollect", "operation")]
     private static partial byte[] CollectGeometryPacket(int ticket);
