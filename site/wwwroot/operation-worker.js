@@ -289,8 +289,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       self.postMessage({ separate: true });
       return;
     }
-    const cachePayloads = cacheAvailable && localStorage;
-    if (downgrade && !cachePayloads && typeof Runner.RunDowngradeWithRecordWorkers === 'function' &&
+    if (downgrade && typeof Runner.RunDowngradeWithRecordWorkers === 'function' &&
         recordWorkers > 0) {
       try {
         const { createRecordPool } = await import('./downgrade-record-pool.js');
@@ -300,6 +299,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       }
     }
     recordWasm = undefined;
+    const cachePayloads = cacheAvailable && localStorage && !records;
     const gzipWorkers = Math.min((navigator.hardwareConcurrency || 1) - 1 - (records ? recordWorkers : 0), 8);
     if (downgrade && !cachePayloads && typeof Runner.RunDowngradeWithCompression === 'function' &&
         globalThis.crossOriginIsolated && gzipWorkers > 0) {

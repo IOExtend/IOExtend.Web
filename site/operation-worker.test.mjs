@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { eligibleRecordWorkerCount, runOperation } from './wwwroot/operation-worker.js';
 
@@ -401,4 +402,45 @@ test('routes an available downgrade payload cache through its own scratch entry 
   });
   assert.deepEqual(events, ['/scratch', 'downgrade', '/scratch/downgrade-payloads']);
   assert.equal(closed, 25);
+});
+
+test('uses the record pool when the optional downgrade cache is also published', async t => {
+  class RecordWorker {
+    postMessage() { queueMicrotask(() => this.onmessage({ data: { ready: true } })); }
+    terminate() {}
+  }
+  class ScratchFile {
+    async createSyncAccessHandle() { return { close() {} }; }
+  }
+  for (const [name, value] of Object.entries({
+    crossOriginIsolated: true, Worker: RecordWorker, FileSystemFileHandle: ScratchFile,
+  })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+  }
+  t.mock.getter(globalThis, 'navigator', () => ({ hardwareConcurrency: 4, deviceMemory: 4 }));
+  t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(1)));
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      return next(specifier === './downgrade-record-pool.js'
+        ? new URL('./parallel/records/downgrade-record-pool.js', import.meta.url).href : specifier, context);
+    },
+  });
+  t.after(() => hook.deregister());
+  let ran = false;
+  await run(t, 'model.rvt', 'downgrade', 96 * MiB, undefined, undefined, {
+    target: 2024,
+    enableRecordWorkers: true,
+    scratchDirectory: { getFileHandle: async () => new ScratchFile() },
+    onRun() { assert.fail('Expected the record pool entry point'); },
+    runWithPayloadCache() { assert.fail('The optional payload cache replaced the record pool'); },
+    runWithRecordWorkers(args, capacity) {
+      assert.equal(JSON.parse(args)[0], 'downgrade');
+      assert.equal(capacity, 2);
+      ran = true;
+      return JSON.stringify({ exitCode: 0, output: '', diagnostics: '' });
+    },
+  });
+  assert.ok(ran);
 });
