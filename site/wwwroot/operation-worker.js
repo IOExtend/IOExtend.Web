@@ -105,6 +105,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     const exportBuilder = scratchDirectory && (revitIfc || revitScene)
       ? builder.withEnvironmentVariable('RVTIO_COMPACT_FACE_ARCHIVE', '1')
       : builder;
+    let recordWasm;
     if (geometryWorkers) {
       try {
         const { createGeometryBridge } = await import('./geometry-pool.js');
@@ -112,6 +113,13 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       } catch (error) {
         console.warn('Could not load the Revit geometry worker pool.', error);
       }
+    } else if (recordWorkers > 0) {
+      exportBuilder.withResourceLoader((type, name, url, integrity) => {
+        if (type !== 'dotnetwasm') return null;
+        const response = fetch(url, { integrity });
+        recordWasm = response.then(result => result.ok ? result.clone().blob() : null).catch(() => null);
+        return response;
+      });
     }
     const runtime = await exportBuilder.withModuleConfig({
       printErr(message) {
@@ -274,11 +282,12 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
         recordWorkers > 0) {
       try {
         const { createRecordPool } = await import('./downgrade-record-pool.js');
-        records = await createRecordPool(recordWorkers);
+        records = await createRecordPool(recordWorkers, await recordWasm);
       } catch (error) {
         console.warn('Не удалось запустить параллельную обработку записей RVT.', error);
       }
     }
+    recordWasm = undefined;
     const gzipWorkers = Math.min((navigator.hardwareConcurrency || 1) - 1 - (records ? recordWorkers : 0), 8);
     if (downgrade && !cachePayloads && typeof Runner.RunDowngradeWithCompression === 'function' &&
         globalThis.crossOriginIsolated && gzipWorkers > 0) {

@@ -4,7 +4,7 @@ const timeout = 30_000;
 const rewrite = 0;
 const setDropped = 3;
 
-export async function createRecordPool(capacity) {
+export async function createRecordPool(capacity, binary) {
   const slots = [];
   let configured = 0;
   let submitted = 0;
@@ -35,7 +35,7 @@ export async function createRecordPool(capacity) {
         };
       });
       slots.push({ ...shared, worker, ready });
-      worker.postMessage({ slot: shared });
+      worker.postMessage({ slot: shared, binary });
     }
     let timer;
     try {

@@ -80,9 +80,11 @@
       <_RvtGcParams Condition="'$(_UsePooledGc)' == 'true' and '$(IOExtendFastReader)' == 'true'">soft-heap-limit=2048m,nursery-size=64m</_RvtGcParams>
       <_UseThreads>false</_UseThreads>
       <_UseThreads Condition="'$(WasmEnableThreads)' == 'true'">true</_UseThreads>
+      <_EarlyGeometry>false</_EarlyGeometry>
+      <_EarlyGeometry Condition="'$(IOExtendEarlyGeometry)' == 'true' and '$(_BuildPagedViewer)' == 'true' and '$(RvtIOPartitionScratch)' != 'false'">true</_EarlyGeometry>
     </PropertyGroup>
     <MakeDir Directories="$(IntermediateOutputPath)" />
-    <WriteLinesToFile File="$(_ReaderProfile)" Lines="export const pooledGc = $(_UsePooledGc);export const threaded = $(_UseThreads);export const rvtGcParams = '$(_RvtGcParams)';$(_DecoderExport)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="$(_ReaderProfile)" Lines="export const pooledGc = $(_UsePooledGc);export const threaded = $(_UseThreads);export const rvtGcParams = '$(_RvtGcParams)';export const earlyGeometry = $(_EarlyGeometry);$(_DecoderExport)" Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
       <Content Include="$(_ReaderProfile)" Link="wwwroot/reader-profile.js"
                CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

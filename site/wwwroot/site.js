@@ -24,7 +24,8 @@ let viewer = document.querySelector('#viewer');
 const readerStartupTimeout = 60_000;
 const fastOpenIdleTimeout = 25_000;
 const fastReaderMaxBytes = 50 * 1024 * 1024;
-const earlyGeometryEnabled = new URLSearchParams(location.search).get('early-rvt') === '1';
+const earlyGeometryEnabled = readerProfile.earlyGeometry === true &&
+  new URLSearchParams(location.search).get('early-rvt') !== '0';
 const fastReaderSupported = fastReader && navigator.deviceMemory >= 8 && navigator.hardwareConcurrency >= 5;
 const useViewerIsolation = threaded || fastReaderSupported || readerProfile.recordWorkers === true ||
   sourceGeometryWorkers > 0 && readerProfile.parallelSourceGeometry === true;

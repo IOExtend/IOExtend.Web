@@ -8,7 +8,13 @@ self.onmessage = async ({ data }) => {
   try {
     if ('slot' in data) {
       slot = data.slot;
-      runtime = await dotnet.withEnvironmentVariable('MONO_GC_PARAMS', 'soft-heap-limit=128m').create();
+      const builder = dotnet.withEnvironmentVariable('MONO_GC_PARAMS', 'soft-heap-limit=128m');
+      let binary = data.binary;
+      if (binary) builder.withResourceLoader(type => type === 'dotnetwasm' && binary
+        ? Promise.resolve(new Response(binary, { headers: { 'Content-Type': 'application/wasm' } }))
+        : null);
+      runtime = await builder.create();
+      binary = undefined;
       ({ Runner: runner } = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName));
       self.postMessage({ ready: true });
       return;
