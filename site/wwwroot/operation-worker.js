@@ -284,7 +284,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     const scratchPaths = useExportScratch ? ['/scratch/partitions', '/scratch/export']
       : cacheAvailable ? [downgradePayloadPath] : [];
     localStorage = await createResultStorage(fs, sceneOutputs ?? output, scratchDirectory,
-      downgrade ? 24 : sceneOutputs?.length ?? 2, scratchPaths, downgrade);
+      downgrade ? 24 : sceneOutputs?.length ?? 2, scratchPaths, downgrade, sceneScratch ? file.size : 0);
     if (sceneSpecs && !localStorage) {
       self.postMessage({ separate: true });
       return;

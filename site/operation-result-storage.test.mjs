@@ -210,6 +210,35 @@ test('export scratch keeps rewrites to separate archive pages pending', async t 
   assert.equal(handles[0].closeCount, 1);
 });
 
+for (const [size, memory, pageLimit] of [
+  [1024 ** 3, 8, 512],
+  [1024 ** 3 - 1, 8, 128],
+  [1024 ** 3, 4, 128],
+  [1024 ** 3, undefined, 128],
+]) {
+  test(`scene export cache bounds for size ${size} and device memory ${memory}`, async t => {
+    const { fs, directory, handles } = fakeStorage(t);
+    t.mock.getter(globalThis, 'navigator', () => ({ deviceMemory: memory }));
+    const path = '/scratch/export';
+    const storage = await createResultStorage(fs, output, directory, 1, [path], false, size);
+    try {
+      const { stream_ops: stream } = fs.mknod(path, 1);
+      for (let page = 0; page < pageLimit; page++)
+        stream.write(null, Uint8Array.of(1), 0, 1, page * 64 * 1024);
+
+      assert.equal(handles[0].writeCount, 0);
+      const nextPage = pageLimit * 64 * 1024;
+      stream.write(null, Uint8Array.of(2), 0, 1, nextPage);
+      assert.equal(handles[0].writeCount, 1);
+      const result = new Uint8Array(1);
+      assert.equal(stream.read(null, result, 0, 1, nextPage), 1);
+      assert.equal(result[0], 2);
+    } finally {
+      storage.close();
+    }
+  });
+}
+
 test('an unavailable OPFS handle closes the earlier handles before falling back', async t => {
   const { fs, directory, handles } = fakeStorage(t);
   const original = fs.mknod;

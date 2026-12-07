@@ -158,9 +158,11 @@ function bufferScratchWrites(handle) {
   };
 }
 
-export async function createResultStorage(fs, output, directory, slotsNeeded, scratchPaths = [], bufferResults = false) {
+export async function createResultStorage(fs, output, directory, slotsNeeded, scratchPaths = [], bufferResults = false,
+  sceneInputSize = 0) {
   if (!directory || !globalThis.FileSystemFileHandle?.prototype.createSyncAccessHandle) return;
 
+  const scenePageLimit = sceneInputSize >= 1024 ** 3 && globalThis.navigator?.deviceMemory >= 8 ? 512 : undefined;
   const slots = [];
   const mapped = new WeakMap();
   const outputs = Array.isArray(output) ? output : [output];
@@ -203,7 +205,7 @@ export async function createResultStorage(fs, output, directory, slotsNeeded, sc
     slot.used = true;
     mapped.set(node, slot);
     if (isScratch) slot.buffered = path === '/scratch/export'
-      ? cacheSceneScratch(slot.handle)
+      ? cacheSceneScratch(slot.handle, scenePageLimit)
       : bufferScratchWrites(slot.handle);
     else if (bufferResults) slot.buffered = bufferResult(slot.handle);
     const handle = slot.buffered ?? slot.handle;
