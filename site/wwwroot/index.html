@@ -98,6 +98,11 @@
           <select id="target-version" aria-describedby="source-version" disabled>
             <option value="">Выберите версию</option>
           </select>
+          <div class="downgrade-profile">
+            <label for="target-profile" data-i18n="targetProfile">Файл RVT целевой версии (необязательно)</label>
+            <input id="target-profile" type="file" accept=".rvt" disabled>
+            <button id="clear-target-profile" type="button" class="quiet" data-i18n="builtInProfile" hidden>Использовать встроенный профиль</button>
+          </div>
           <label class="format-option downgrade-omissions">
             <input id="allow-downgrade-omissions" type="checkbox" disabled>
             <span data-i18n="downgradeAllowOmissions">Пропустить несовместимые данные и указать их в отчёте</span>

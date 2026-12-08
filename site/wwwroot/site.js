@@ -1,6 +1,6 @@
 import { formatNumber, lang, localize, message, setupLanguage, t } from './i18n.js';
 import { extensionOf, isRevit } from './formats.js';
-import { isModelSelectionLocked, selectModelFile } from './operations.js';
+import { isModelSelectionLocked, selectModelFile, sourceGeometryWorkers } from './operations.js';
 import * as readerProfile from './reader-profile.js';
 import { cleanAbandonedScratch, createScratch, disposeScratch } from './scratch-directory.js';
 
@@ -24,8 +24,11 @@ let viewer = document.querySelector('#viewer');
 const readerStartupTimeout = 60_000;
 const fastOpenIdleTimeout = 25_000;
 const fastReaderMaxBytes = 50 * 1024 * 1024;
+const earlyGeometryEnabled = readerProfile.earlyGeometry === true &&
+  new URLSearchParams(location.search).get('early-rvt') !== '0';
 const fastReaderSupported = fastReader && navigator.deviceMemory >= 8 && navigator.hardwareConcurrency >= 5;
-const useViewerIsolation = threaded || fastReaderSupported;
+const useViewerIsolation = threaded || fastReaderSupported || readerProfile.recordWorkers === true ||
+  sourceGeometryWorkers > 0 && readerProfile.parallelSourceGeometry === true;
 
 function canPreview(file) {
   return isRevit(file.name) || extensionOf(file.name) === '.nwc';
@@ -96,6 +99,7 @@ function showProgress(open, { percent, key, completed, total, level, label }) {
   if (opening !== open) return;
   openingMeter.value = Math.max(openingMeter.value, percent);
   percentLabel.textContent = `≈ ${openingMeter.value}%`;
+  const earlyVisible = open.preview?.visible;
   showStatus(() => {
     const options = { maximumFractionDigits: 1 };
     const values = {
@@ -104,7 +108,7 @@ function showProgress(open, { percent, key, completed, total, level, label }) {
       level: formatNumber(level ?? 0),
     };
     const withCount = total > 0 && ['view.decodeFound', 'view.wallGeometry', 'view.decodeGeometry'].includes(key);
-    return [open.recovering && t('view.fallback'), key ? t(key, values) : label,
+    return [earlyVisible && t('view.earlyGeometry'), open.recovering && t('view.fallback'), key ? t(key, values) : label,
       withCount && t('count', values), open.file.name].filter(Boolean).join(' · ');
   });
 }
@@ -146,6 +150,10 @@ function runWorker(open, path, data, startupTimeout, idleTimeout) {
           inactivity = setTimeout(timedOut, idleTimeout);
         }
         showProgress(open, progress);
+        return;
+      }
+      if (result?.earlyHtml) {
+        void showEarlyGeometry(open, result.earlyHtml);
         return;
       }
       if (result?.error || result?.localized)
@@ -227,6 +235,39 @@ function stageFrame(open, files, deadline) {
   });
 }
 
+async function showEarlyGeometry(open, html) {
+  if (opening !== open || open.preview || !viewer.hidden || open.frame) return;
+  const preview = { controller: new AbortController(), url: URL.createObjectURL(html) };
+  open.preview = preview;
+  try {
+    const frame = await stageFrame(preview, undefined, 15_000);
+    if (opening !== open || open.preview !== preview || open.frame) {
+      if (open.preview === preview) dismissEarlyGeometry(open);
+      return;
+    }
+    preview.visible = true;
+    frame.classList.remove('viewer-loading');
+    frame.inert = false;
+    dropArea.hidden = true;
+    const previous = statusText;
+    showStatus(() => [t('view.earlyGeometry'), previous?.()].filter(Boolean).join(' · '));
+    performance.measure('ioextend:preview-first-frame', { start: open.started });
+  } catch (error) {
+    if (!preview.controller.signal.aborted) console.debug('IOExtend preliminary viewer:', error.message);
+    if (open.preview === preview) dismissEarlyGeometry(open);
+  }
+}
+
+function dismissEarlyGeometry(open) {
+  const preview = open.preview;
+  if (!preview) return;
+  open.preview = undefined;
+  preview.controller.abort();
+  preview.frame?.remove();
+  URL.revokeObjectURL(preview.url);
+  if (preview.visible && viewer.hidden && (!opening || opening === open)) dropArea.hidden = false;
+}
+
 function selectViewerFile(file) {
   if (!(file instanceof File) || opening || isModelSelectionLocked()) return;
   if (!canPreview(file)) {
@@ -260,7 +301,7 @@ async function openFile(file) {
     }
     readerPath = fallbackReader;
   }
-  const open = { file, controller: new AbortController() };
+  const open = { file, started, controller: new AbortController() };
   opening = open;
   showStatus(message('loadKernel'));
   updateOpenButtons();
@@ -288,11 +329,16 @@ async function openFile(file) {
     }
     if (!result) {
       scratchDirectory = await prepareScratch(open);
+      const earlyPreview = earlyGeometryEnabled && /\.rvt$/i.test(file.name);
       try {
-        result = await runWorker(open, readerPath, { file, scratchDirectory }, readerStartupTimeout);
+        result = await runWorker(open, readerPath, {
+          file, scratchDirectory, earlyPreview,
+          sourceGeometryWorkers: readerPath === './reader.js' ? sourceGeometryWorkers : 0,
+        }, readerStartupTimeout);
       } catch (error) {
         open.controller.signal.throwIfAborted();
         if (!fallbackReader || readerPath === fallbackReader || !error.retryable) throw error;
+        dismissEarlyGeometry(open);
         readerPath = fallbackReader;
         open.recovering = true;
         openingMeter.value = 0;
@@ -301,7 +347,7 @@ async function openFile(file) {
         open.scratch = undefined;
         open.controller.signal.throwIfAborted();
         scratchDirectory = await prepareScratch(open);
-        result = await runWorker(open, readerPath, { file, scratchDirectory }, readerStartupTimeout);
+        result = await runWorker(open, readerPath, { file, scratchDirectory, earlyPreview }, readerStartupTimeout);
       }
     }
     let pagesFiles;
@@ -347,6 +393,7 @@ async function openFile(file) {
     if (!open.controller.signal.aborted)
       showStatus(() => t('view.failed', { detail: localize(error.localized ?? error.message) }), true);
   } finally {
+    dismissEarlyGeometry(open);
     open.frame?.remove();
     if (open.url) URL.revokeObjectURL(open.url);
     disposeScratch(open.scratch);
@@ -370,6 +417,7 @@ cancelButton.addEventListener('click', () => {
   if (!opening) return;
   const open = opening;
   open.controller.abort();
+  dismissEarlyGeometry(open);
   finish(open);
   showStatus(message('view.canceled'));
   (viewer.hidden ? openButton : replaceButton).focus();

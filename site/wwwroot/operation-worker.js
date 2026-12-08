@@ -2,6 +2,8 @@ import { exportFormats, extensionOf, isRevit } from './formats.js';
 import { targetReleases } from './revit-versions.js';
 import { createResultStorage, revitTemporaryPrefix } from './operation-result-storage.js';
 
+const downgradePayloadPath = '/scratch/downgrade-payloads';
+
 function fail(key, values) {
   throw Object.assign(new Error(key), { localized: { key, values } });
 }
@@ -45,9 +47,12 @@ function mountInput(fs, directory, file, onRead, windowSize) {
   return path;
 }
 
-export async function runOperation(dotnet, { file, format, sceneFormats, target, scratchDirectory, allowLoss }) {
+export async function runOperation(dotnet, { file, format, sceneFormats, target, targetProfile, scratchDirectory, allowLoss, sourceGeometryWorkers }, useRecordWorkers = false) {
   let memoryError;
   let localStorage;
+  let gzip;
+  let records;
+  let geometry;
   try {
     const downgrade = format === 'downgrade';
     const probe = format === 'revit-version';
@@ -65,6 +70,11 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       sceneSpecs = sceneFormats.map(id => available.find(candidate => candidate.id === id));
       if (sceneSpecs.some(item => item?.tool !== 'RevitScene')) fail('invalidOperation');
     }
+    const recordWorkers = eligibleRecordWorkerCount(downgrade && useRecordWorkers, file.size);
+    const geometryWorkers = revitScene && scratchDirectory && globalThis.crossOriginIsolated &&
+      Number.isInteger(sourceGeometryWorkers) && sourceGeometryWorkers > 0
+      ? Math.max(0, Math.min(sourceGeometryWorkers, 8, (navigator.hardwareConcurrency || 1) - 1))
+      : 0;
 
     let progress = {};
     let resultIndex = 0;
@@ -88,15 +98,29 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
 
     stage('runtime');
     const nurserySize = revitIfc ? 32 : revitScene ? 16 : 0;
-    const gcParameters = scratchDirectory && nurserySize
-      ? `soft-heap-limit=512m,nursery-size=${nurserySize}m`
-      : 'soft-heap-limit=512m';
+    const gcParameters = garbageCollectorParams(scratchDirectory ? nurserySize : 0, recordWorkers);
     const builder = !probe && isRevit(file.name)
       ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', gcParameters)
       : dotnet;
     const exportBuilder = scratchDirectory && (revitIfc || revitScene)
       ? builder.withEnvironmentVariable('RVTIO_COMPACT_FACE_ARCHIVE', '1')
       : builder;
+    let recordWasm;
+    if (geometryWorkers) {
+      try {
+        const { createGeometryBridge } = await import('./geometry-pool.js');
+        geometry = createGeometryBridge(exportBuilder, geometryWorkers);
+      } catch (error) {
+        console.warn('Could not load the Revit geometry worker pool.', error);
+      }
+    } else if (recordWorkers > 0) {
+      exportBuilder.withResourceLoader((type, name, url, integrity) => {
+        if (type !== 'dotnetwasm') return null;
+        const response = fetch(url, { integrity });
+        recordWasm = response.then(result => result.ok ? result.clone().blob() : null).catch(() => null);
+        return response;
+      });
+    }
     const runtime = await exportBuilder.withModuleConfig({
       printErr(message) {
         const line = String(message);
@@ -110,8 +134,43 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     let scratchReadBytes = 0;
     let scratchWrites = 0;
     let scratchWrittenBytes = 0;
+    function heapRange(address, count) {
+      const start = address >>> 0;
+      const bytes = runtime.localHeapViewU8().subarray(start, start + count);
+      if (bytes.length !== count) throw new RangeError('Invalid WebAssembly buffer.');
+      return bytes;
+    }
     runtime.setModuleImports('operation', {
       reportProgress: stage,
+      ...geometry?.imports,
+      recordConfigure(source, sourceLength, target, targetLength, latest, latestLength, dropped, droppedLength, sourceWidth, release) {
+        return records?.configure({
+          source: heapRange(source, sourceLength).slice(),
+          target: heapRange(target, targetLength).slice(),
+          latest: heapRange(latest, latestLength).slice(),
+          dropped: heapRange(dropped, droppedLength).slice(),
+          sourceWidth, release,
+        }) ?? false;
+      },
+      recordSetDropped(address, count) {
+        return records?.setDropped(heapRange(address, count)) ?? false;
+      },
+      recordSubmit(address, count, mode) {
+        return records?.submit(heapRange(address, count), mode) ?? -1;
+      },
+      recordCollect(ticket, address, count) {
+        return records?.collect(ticket, heapRange(address, count)) ?? -1;
+      },
+      gzipSubmit(address, count) {
+        const start = address >>> 0;
+        const input = runtime.localHeapViewU8().subarray(start, start + count);
+        return input.length === count ? gzip?.submit(input) ?? -1 : -1;
+      },
+      gzipCollect(ticket, address, count) {
+        const start = address >>> 0;
+        const output = runtime.localHeapViewU8().subarray(start, start + count);
+        return output.length === count ? gzip?.collect(ticket, output) ?? -1 : -1;
+      },
       reportTiming(detail) {
         console.debug(revitScene ? 'Revit scene timing' : 'IFC timing', detail, JSON.stringify({
           wasmBytes: runtime.localHeapViewU8?.().byteLength,
@@ -137,11 +196,16 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     });
     const fs = runtime.Module.FS;
     const largeWindow = (downgrade && isRevit(file.name)) || revitIfc || revitScene;
-    const input = mountInput(fs, '/input', file, count => {
+    function readInputBytes(count) {
       bytesRead += count;
       publish();
-    }, (largeWindow ? 4096 : 64) * 1024);
+    }
+    const input = mountInput(fs, '/input', file, readInputBytes, (largeWindow ? 4096 : 64) * 1024);
     const { Runner } = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
+    if (geometry) {
+      const getHeap = typeof runtime.localHeapViewU8 === 'function' ? () => runtime.localHeapViewU8() : undefined;
+      await geometry.start(Runner, getHeap && (() => getHeap().byteLength), getHeap);
+    }
     if (probe) {
       const version = Runner.ReadRevitVersion(input);
       self.postMessage({ version, bytesRead });
@@ -157,10 +221,21 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       stage('metadata');
       if (!targetReleases(Runner.ReadRevitVersion(input)).includes(target)) fail('invalidTarget');
       stage('profile');
-      const response = await fetch(new URL(`./profiles/${target}.rvt`, import.meta.url));
-      if (!response.ok) fail('profileFailed', { year: target });
-      const profile = `/result/profile-${target}.rvt`;
-      fs.writeFile(profile, new Uint8Array(await response.arrayBuffer()));
+      let profile;
+      if (targetProfile) {
+        if (!targetProfile.size || extensionOf(targetProfile.name) !== '.rvt')
+          fail('invalidTargetProfile', { year: target });
+        profile = mountInput(fs, '/target-profile', targetProfile, readInputBytes, 64 * 1024);
+        let profileYear;
+        try { profileYear = Runner.ReadRevitVersion(profile); }
+        catch { fail('invalidTargetProfile', { year: target }); }
+        if (profileYear !== target) fail('invalidTargetProfile', { year: target });
+      } else {
+        const response = await fetch(new URL(`./profiles/${target}.rvt`, import.meta.url));
+        if (!response.ok) fail('profileFailed', { year: target });
+        profile = `/result/profile-${target}.rvt`;
+        fs.writeFile(profile, new Uint8Array(await response.arrayBuffer()));
+      }
       args = ['downgrade', input, '--target-profile', profile, '--output', output, '--report', report];
       if (allowLoss === true) args.push('--allow-loss');
     } else {
@@ -169,7 +244,12 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
 
     const write = fs.write;
     fs.write = function (stream, ...args) {
-      const count = write.call(this, stream, ...args);
+      let count;
+      try { count = write.call(this, stream, ...args); }
+      catch (error) {
+        if (stream.path === downgradePayloadPath) throw new fs.ErrnoError(29);
+        throw error;
+      }
       // Some writers save a temporary sibling and rename it after a successful write.
       if (count > 0 && stream.path.startsWith('/result/') && progress.phase !== 'report' &&
           stream.path !== report && !stream.path.startsWith(report + '.')) {
@@ -185,7 +265,11 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
         if (progress.phase === 'write' && !stream.isWrite &&
             (stream.path === output || (stream.path.startsWith(temporaryPrefix) && stream.path.endsWith('.tmp'))))
           stage('verify');
-        return read.call(this, stream, ...args);
+        try { return read.call(this, stream, ...args); }
+        catch (error) {
+          if (stream.path === downgradePayloadPath) throw new fs.ErrnoError(29);
+          throw error;
+        }
       };
     }
     const ifcScratch = revitIfc && scratchDirectory && typeof Runner.RunIfcWithScratch === 'function';
@@ -195,17 +279,41 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       self.postMessage({ separate: true });
       return;
     }
-    const scratchPaths = ifcScratch || sceneScratch ? ['/scratch/partitions', '/scratch/export'] : [];
+    const useExportScratch = ifcScratch || sceneScratch;
+    const cacheAvailable = downgrade && scratchDirectory && typeof Runner.RunDowngradeWithPayloadCache === 'function';
+    const scratchPaths = useExportScratch ? ['/scratch/partitions', '/scratch/export']
+      : cacheAvailable ? [downgradePayloadPath] : [];
     localStorage = await createResultStorage(fs, sceneOutputs ?? output, scratchDirectory,
-      downgrade ? 24 : sceneOutputs?.length ?? 2, scratchPaths, downgrade);
+      downgrade ? 24 : sceneOutputs?.length ?? 2, scratchPaths, downgrade, sceneScratch ? file.size : 0);
     if (sceneSpecs && !localStorage) {
       self.postMessage({ separate: true });
       return;
     }
+    if (downgrade && typeof Runner.RunDowngradeWithRecordWorkers === 'function' &&
+        recordWorkers > 0) {
+      try {
+        const { createRecordPool } = await import('./downgrade-record-pool.js');
+        records = await createRecordPool(recordWorkers, await recordWasm);
+      } catch (error) {
+        console.warn('Не удалось запустить параллельную обработку записей RVT.', error);
+      }
+    }
+    recordWasm = undefined;
+    const cachePayloads = cacheAvailable && localStorage && !records;
+    const gzipWorkers = Math.min((navigator.hardwareConcurrency || 1) - 1 - (records ? recordWorkers : 0), 8);
+    if (downgrade && !cachePayloads && typeof Runner.RunDowngradeWithCompression === 'function' &&
+        globalThis.crossOriginIsolated && gzipWorkers > 0) {
+      try {
+        const { createGzipPool } = await import('./parallel-gzip/downgrade-gzip-pool.mjs');
+        gzip = await createGzipPool(gzipWorkers);
+      } catch (error) {
+        console.warn('Не удалось запустить параллельное сжатие RVT.', error);
+      }
+    }
     stage(downgrade ? 'plan' : 'decode');
     const argumentsJson = JSON.stringify(args);
     let response;
-    if (scratchPaths.length && localStorage) {
+    if (useExportScratch && localStorage) {
       runtime.Module._ioextend_set_sgen_pool?.(1);
       fs.mkdir('/scratch');
       try {
@@ -227,6 +335,23 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
           if (fs.analyzePath(path).exists) fs.unlink(path);
         }
       }
+    } else if (revitIfc && typeof Runner.RunIfcFromSource === 'function') {
+      response = Runner.RunIfcFromSource(argumentsJson);
+    } else if (cachePayloads) {
+      fs.mkdir('/scratch');
+      try { response = Runner.RunDowngradeWithPayloadCache(argumentsJson); }
+      finally {
+        try {
+          if (fs.analyzePath(downgradePayloadPath).exists) fs.unlink(downgradePayloadPath);
+        } catch (error) {
+          console.warn('Не удалось сразу удалить временный кэш даунгрейда.', error);
+        }
+      }
+    } else if (downgrade && records) {
+      response = Runner.RunDowngradeWithRecordWorkers(argumentsJson, records.capacity, gzip?.capacity ?? 0);
+      console.info('RVT RECORD WORKERS ' + JSON.stringify(records.stats()));
+    } else if (downgrade && gzip) {
+      response = Runner.RunDowngradeWithCompression(argumentsJson, gzip.capacity);
     } else {
       response = Runner.Run(downgrade ? 'RvtIO.Cli' : spec.tool, argumentsJson);
     }
@@ -286,7 +411,24 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       ? { localized: { key: 'operationMemory' }, diagnostics: memoryError ?? message }
       : { error: error?.localized ? undefined : message, localized: error?.localized ?? (!message ? { key: 'processFailed' } : undefined) });
   } finally {
+    geometry?.close();
+    records?.stop();
+    gzip?.stop();
     try { localStorage?.close(); }
     catch (error) { console.warn('Не удалось закрыть временные файлы операции.', error); }
   }
+}
+
+export function eligibleRecordWorkerCount(enabled, size) {
+  if (!enabled || !globalThis.crossOriginIsolated || size < 64 * 1024 * 1024) return 0;
+  const cores = navigator.hardwareConcurrency || 1;
+  const highMemory = navigator.deviceMemory >= 8;
+  if (highMemory && cores >= 24 && size >= 1024 * 1024 * 1024) return 8;
+  return Math.max(0, Math.min(highMemory ? 4 : 2, cores - 1));
+}
+
+function garbageCollectorParams(nurserySize, recordWorkers) {
+  if (nurserySize) return `soft-heap-limit=512m,nursery-size=${nurserySize}m`;
+  // Leave address space for the final compound-file checks after the writer finishes.
+  return recordWorkers > 0 ? 'soft-heap-limit=384m' : 'soft-heap-limit=512m';
 }

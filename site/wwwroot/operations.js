@@ -3,6 +3,8 @@ import { targetReleases } from './revit-versions.js';
 import { formatNumber, hasTranslation, localize, message, t } from './i18n.js';
 import { createScratch, disposeScratch } from './scratch-directory.js';
 
+export const sourceGeometryWorkers = new URLSearchParams(location.search).get('geometryWorkers') === '4' ? 4 : 0;
+
 const byId = id => document.getElementById(id);
 const app = byId('app');
 const workspace = byId('workspace');
@@ -10,6 +12,8 @@ const panel = byId('operations');
 const drop = byId('operation-drop');
 const input = byId('operation-input');
 const targetVersion = byId('target-version');
+const targetProfile = byId('target-profile');
+const clearTargetProfile = byId('clear-target-profile');
 const allowDowngradeOmissions = byId('allow-downgrade-omissions');
 const sourceVersion = byId('source-version');
 const chooseFile = byId('choose-operation');
@@ -133,7 +137,9 @@ function updateControls(state) {
   targetVersion.disabled = running || mode !== 'downgrade' || !targetReleases(state.version).length;
   drop.classList.toggle('busy', running);
   for (const checkbox of panel.querySelectorAll('input[type=checkbox]')) checkbox.disabled = running;
-  allowDowngradeOmissions.disabled = targetVersion.disabled || !state.target;
+  targetProfile.disabled = allowDowngradeOmissions.disabled = targetVersion.disabled || !state.target;
+  clearTargetProfile.disabled = targetProfile.disabled;
+  clearTargetProfile.hidden = !targetProfile.files.length;
   submit.disabled = running || !accepts(mode, modelFile) ||
     (mode === 'export' ? !state.selected.size : !state.target);
   cancel.hidden = task?.mode !== mode || !running;
@@ -281,6 +287,7 @@ function route() {
 export function selectModelFile(file) {
   if (task) return;
   modelFile = file;
+  targetProfile.value = '';
   allowDowngradeOmissions.checked = false;
   for (const state of Object.values(states)) {
     state.probe?.abort();
@@ -334,7 +341,9 @@ function runWorker(job, data, onProgress) {
       }
       else finish(resolve, result);
     };
-    try { worker.postMessage(data); }
+    try {
+      worker.postMessage(job.mode === 'export' && sourceGeometryWorkers ? { ...data, sourceGeometryWorkers } : data);
+    }
     catch (error) { finish(reject, error); }
   });
 }
@@ -377,6 +386,7 @@ async function start(event) {
       const result = await runWorker(job, {
         file: modelFile, format: format.id, target: state.target, scratchDirectory: scratch?.directory,
         sceneFormats: group.length > 1 ? group.map(item => item.id) : undefined,
+        targetProfile: job.mode === 'downgrade' ? targetProfile.files[0] : undefined,
         allowLoss: job.mode === 'downgrade' && allowDowngradeOmissions.checked,
       }, reportProgress);
       job.signal.throwIfAborted();
@@ -435,8 +445,19 @@ input.addEventListener('change', () => { selectFile(input.files[0]); input.value
 targetVersion.addEventListener('change', () => {
   const state = states.downgrade;
   state.target = Number(targetVersion.value);
+  targetProfile.value = '';
   allowDowngradeOmissions.checked = false;
   updateControls(state);
+});
+targetProfile.addEventListener('change', () => {
+  allowDowngradeOmissions.checked = false;
+  updateControls(states.downgrade);
+});
+clearTargetProfile.addEventListener('click', () => {
+  targetProfile.value = '';
+  allowDowngradeOmissions.checked = false;
+  updateControls(states.downgrade);
+  targetProfile.focus();
 });
 byId('operation-form').addEventListener('submit', start);
 cancel.addEventListener('click', () => task?.controller.abort());

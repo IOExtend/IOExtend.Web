@@ -53,10 +53,16 @@ internal static partial class Program
     [JSExport]
     internal static byte[] OpenPagedModel(string name, [JSMarshalAs<JSType.Number>] long length) =>
         OpenModelCore(name, length, useScratch: true, usePages: true);
+
+#if EARLY_RVT_GEOMETRY && RVT_PARTITION_SCRATCH && !FAST_RVT_READER
+    [JSExport]
+    internal static byte[] OpenPagedModelWithPreview(string name, [JSMarshalAs<JSType.Number>] long length) =>
+        OpenModelCore(name, length, useScratch: true, usePages: true, earlyPreview: true);
+#endif
 #endif
 #endif
 
-    private static byte[] OpenModelCore(string name, long length, bool useScratch, bool usePages)
+    private static byte[] OpenModelCore(string name, long length, bool useScratch, bool usePages, bool earlyPreview = false)
     {
         if (length <= 0)
             throw new InvalidDataException("emptyFile");
@@ -68,7 +74,7 @@ internal static partial class Program
             ? new BufferedStream(new BrowserScratchStream(triangles: true), 64 * 1024) : null;
         var (scene, diagnostics) = extension switch
         {
-            ".rvt" or ".rfa" => ReadRvt(stream, name, triangleScratch),
+            ".rvt" or ".rfa" => ReadRvt(stream, name, triangleScratch, earlyPreview),
 #if !FAST_RVT_READER
             ".nwc" => ReadNwc(stream, name),
 #endif
@@ -116,7 +122,20 @@ internal static partial class Program
     private static partial void ReportCluster([JSMarshalAs<JSType.Number>] long triangles);
 #endif
 
-    private static (SceneDocument, IReadOnlyList<SceneDiagnostic>) ReadRvt(Stream stream, string name, Stream? triangleScratch)
+#if EARLY_RVT_GEOMETRY && RVT_PARTITION_SCRATCH && !FAST_RVT_READER && LOCAL_MESH_PAGES
+    [JSImport("reportEarlyHtml", "viewer")]
+    private static partial void ReportEarlyHtml(byte[] html);
+
+    private static void PreviewGeometry(SceneDocument scene)
+    {
+        using var buffer = new MemoryStream();
+        HtmlViewerExporter.Export(scene, buffer);
+        ReportEarlyHtml(buffer.ToArray());
+    }
+#endif
+
+    private static (SceneDocument, IReadOnlyList<SceneDiagnostic>) ReadRvt(Stream stream, string name, Stream? triangleScratch,
+        bool earlyPreview)
     {
 #if RVT_PARTITION_SCRATCH
         bool releasePartitions = triangleScratch != null;
@@ -125,8 +144,11 @@ internal static partial class Program
         {
             ModelKey = name,
             ReadProgress = new InlineProgress<RvtReadProgress>(ReportRvtProgress),
+#if EARLY_RVT_GEOMETRY && RVT_PARTITION_SCRATCH && !FAST_RVT_READER && LOCAL_MESH_PAGES
+            EarlyGeometryPreview = earlyPreview ? PreviewGeometry : null,
+#endif
 #if RVT_PARTITION_SCRATCH
-            ReadSourceSceneGeometry = triangleScratch != null || Path.GetExtension(name).Equals(".rfa", StringComparison.OrdinalIgnoreCase),
+            ReadSourceSceneGeometry = true,
             MeshProgress = new InlineProgress<(int Completed, int Total)>(update =>
             {
                 // The reader has disposed its partition stream before mesh extraction starts.

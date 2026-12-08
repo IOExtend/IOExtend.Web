@@ -1,4 +1,4 @@
-#if PARALLEL_RVT_READER
+#if PARALLEL_RVT_READER || RVT_PARTITION_SCRATCH
 using System.Runtime.InteropServices.JavaScript;
 using RvtIO;
 
@@ -10,6 +10,7 @@ internal static partial class Program
     [JSImport("inflatePartitionMembers", "viewer")]
     private static partial byte[] InflatePartitionMembers(byte[] input);
 
+#if PARALLEL_RVT_READER
     [JSExport]
     internal static void SetNameScanner()
     {
@@ -85,5 +86,6 @@ internal static partial class Program
 
     [JSImport("decodeParameterBatches", "viewer")]
     private static partial byte[] DecodeParameterBatches(byte[] first, byte[] second, byte[] third, byte[] fourth);
+#endif
 }
 #endif

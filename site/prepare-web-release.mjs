@@ -18,13 +18,42 @@ const template = await readFile(new URL('./wwwroot/index.html', import.meta.url)
 const entries = [
   'site.css', 'operations.css', 'site.js', 'operations.js', 'i18n.js', 'locale.js', 'translations.js',
   'formats.js', 'reader.js', 'reader-host.js', 'reader-profile.js', 'reader-scratch.js', 'viewer-theme.js',
+  'partition-inflate.js', 'partition-inflate-worker.js',
   'export-worker.js', 'downgrade-worker.js', 'operation-worker.js', 'operation-result-storage.js', 'scratch-directory.js',
   'revit-versions.js', ...downgradeProfiles.map(year => `profiles/${year}.rvt`),
   'brand/avatar.png', 'brand/banner.png', 'brand/voxel-building.png',
 ];
 const paged = ['mesh-pages-worker.js', 'paged-storage.js', 'paged-viewer.html'];
+const geometryPoolAssets = ['geometry-pool.js', 'geometry-decode-worker.js', 'geometry-decoder.js', 'geometry-reader-decoder.js'];
+const geometryPoolPresent = await Promise.all(geometryPoolAssets.map(file => readFile(join(root, file)).then(() => true, error => {
+  if (error.code === 'ENOENT') return false;
+  throw error;
+})));
+const withGeometryPool = geometryPoolPresent.every(Boolean);
+if (geometryPoolPresent.some(Boolean) && !withGeometryPool)
+  throw new Error('The Revit geometry pool and both decoder entry points must be published together.');
+if (withGeometryPool) entries.push(...geometryPoolAssets);
 const parallelProfile = /^export \* as decoders from '\.\/reader-decoders\.js';?$/m;
 if (parallelProfile.test(await readFile(join(root, 'reader-profile.js'), 'utf8'))) entries.push('reader-decoders.js');
+const gzipAssets = ['compress-worker.js', 'downgrade-gzip-pool.mjs', 'compress-member.wasm']
+  .map(file => 'parallel-gzip/' + file);
+const gzipPresent = await Promise.all(gzipAssets.map(file => readFile(join(root, file)).then(() => true, error => {
+  if (error.code === 'ENOENT') return false;
+  throw error;
+})));
+if (gzipPresent.some(Boolean)) {
+  if (!gzipPresent.every(Boolean)) throw new Error('The parallel gzip worker and its WASM module must be published together.');
+  entries.push(...gzipAssets);
+}
+const recordAssets = ['downgrade-record-worker.js', 'downgrade-record-pool.js'];
+const recordPresent = await Promise.all(recordAssets.map(file => readFile(join(root, file)).then(() => true, error => {
+  if (error.code === 'ENOENT') return false;
+  throw error;
+})));
+const withRecordWorkers = recordPresent.every(Boolean);
+if (recordPresent.some(Boolean) && !withRecordWorkers)
+  throw new Error('Both RVT record worker assets must be published together.');
+if (withRecordWorkers) entries.push(...recordAssets);
 const optional = await Promise.all(paged.map(file => readFile(join(root, file)).catch(error => {
   if (error.code === 'ENOENT') return null;
   throw error;
@@ -43,10 +72,15 @@ if (optional[1]) {
 const runtimeImports = {
   'reader.js': './_framework/dotnet.js',
   'export-worker.js': './model-export/_framework/dotnet.js',
+  ...(withGeometryPool ? {
+    'geometry-decoder.js': './model-export/_framework/dotnet.js',
+    'geometry-reader-decoder.js': './_framework/dotnet.js',
+  } : {}),
   'downgrade-worker.js': './revit-downgrade/_framework/dotnet.js',
+  ...(withRecordWorkers ? { 'downgrade-record-worker.js': './revit-downgrade/_framework/dotnet.js' } : {}),
 };
 const loaders = new Map();
-for (const specifier of Object.values(runtimeImports)) {
+for (const specifier of new Set(Object.values(runtimeImports))) {
   const name = specifier.slice(2);
   const bytes = await readFile(join(root, name)).catch(error => {
     if (error.code === 'ENOENT' && name.includes('/_framework/')) return null;
@@ -68,7 +102,7 @@ const assets = new Map(await Promise.all(entries.map(async name => {
   const source = await readFile(filename, 'utf8');
   const specifier = `'${runtime}'`;
   if (!source.includes(specifier)) throw new Error(`Expected the runtime import in ${name}.`);
-  return [name, Buffer.from(source.replace(specifier, `'../../${loaders.get(runtime)}'`))];
+  return [name, Buffer.from(source.replaceAll(specifier, `'../../${loaders.get(runtime)}'`))];
 })));
 
 let profile = assets.get('reader-profile.js').toString('utf8');
@@ -79,10 +113,14 @@ if (/^export const threaded = true;?$/m.test(profile)) {
 if (fastSource) {
   if (!optional[1]) throw new Error('The fast reader requires the paged fallback.');
   const fast = await installFastReader(fastSource);
-  const isolation = await readFile(new URL('./wwwroot/thread-isolation.js', import.meta.url));
-  await writeAsset(join(root, 'thread-isolation.js'), isolation);
   profile += "\nexport const fastReader = '" + fast + "'\n";
 }
+if (fastSource || withRecordWorkers || withGeometryPool) {
+  const isolation = await readFile(new URL('./wwwroot/thread-isolation.js', import.meta.url));
+  await writeAsset(join(root, 'thread-isolation.js'), isolation);
+}
+if (withRecordWorkers) profile += '\nexport const recordWorkers = true;\n';
+if (withGeometryPool) profile += '\nexport const parallelSourceGeometry = true;\n';
 assets.set('reader-profile.js', Buffer.from(profile));
 
 const digest = createHash('sha256').update(template);
@@ -111,6 +149,8 @@ async function readReaderModules(ui) {
   const dependencies = ['reader-host.js', 'reader-profile.js', 'viewer-theme.js'];
   if (parallelProfile.test(await readFile(join(ui, 'reader-profile.js'), 'utf8'))) dependencies.push('reader-decoders.js');
   if (reader.includes("from './reader-scratch.js'")) dependencies.push('reader-scratch.js');
+  if (reader.includes("import('./partition-inflate.js')"))
+    dependencies.push('partition-inflate.js', 'partition-inflate-worker.js');
   const modules = await Promise.all(dependencies.map(async name => [name, await readFile(join(ui, name))]));
   return new Map([['reader.js', reader], ...modules]);
 }

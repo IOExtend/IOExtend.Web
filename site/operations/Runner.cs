@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices.JavaScript;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
@@ -20,6 +21,103 @@ using RvtIO;
 internal static partial class Runner
 {
     private static void Main() { }
+
+#if IOEXTEND_PARALLEL_DOWNGRADE_RECORDS
+    private static RvtIO.Writing.DowngradeRecordBatch.Converter? recordConverter;
+
+    [JSExport]
+    internal static string RunDowngradeWithRecordWorkers(string arguments, int capacity, int gzipCapacity)
+    {
+        if (capacity is < 1 or > 8) throw new ArgumentOutOfRangeException(nameof(capacity));
+        var previous = RvtIO.Writing.DowngradeWriter.RecordQueue;
+        RvtIO.Writing.DowngradeWriter.RecordQueue = new BrowserRecordQueue(capacity);
+        try
+        {
+#if IOEXTEND_PARALLEL_DOWNGRADE_GZIP
+            if (gzipCapacity != 0) return RunDowngradeWithCompression(arguments, gzipCapacity);
+#endif
+            return Run("RvtIO.Cli", arguments);
+        }
+        finally { RvtIO.Writing.DowngradeWriter.RecordQueue = previous; }
+    }
+
+    [JSExport]
+    internal static void ConfigureRecordWorker(byte[] source, byte[] target, byte[] latest, byte[] dropped, int sourceWidth, int release)
+    {
+        if (dropped.Length % sizeof(ulong) != 0) throw new InvalidDataException("Truncated omitted owner list.");
+        recordConverter = new(source, target, latest, MemoryMarshal.Cast<byte, ulong>(dropped.AsSpan()).ToArray(), sourceWidth, release);
+    }
+
+    [JSExport]
+    internal static byte[] ProcessRecordBatch(byte[] bytes, int mode)
+    {
+        var converter = recordConverter ?? throw new InvalidOperationException("Record worker has no conversion schema.");
+        switch ((RvtIO.Writing.DowngradeRecordBatch.Operation)mode)
+        {
+            case RvtIO.Writing.DowngradeRecordBatch.Operation.Rewrite:
+                return converter.Rewrite(bytes);
+            case RvtIO.Writing.DowngradeRecordBatch.Operation.Inspect:
+                return converter.Inspect(bytes, includeReferences: false);
+            case RvtIO.Writing.DowngradeRecordBatch.Operation.InspectWithReferences:
+                return converter.Inspect(bytes, includeReferences: true);
+            case RvtIO.Writing.DowngradeRecordBatch.Operation.SetDropped when bytes.Length % sizeof(ulong) == 0:
+                converter.SetDropped(MemoryMarshal.Cast<byte, ulong>(bytes.AsSpan()).ToArray());
+                return [];
+            default:
+                throw new InvalidDataException("Invalid RVT record batch command.");
+        }
+    }
+
+    private sealed class BrowserRecordQueue(int capacity) : RvtIO.Writing.DowngradeRecordBatch.IQueue
+    {
+        public int Capacity { get; } = capacity;
+
+        public unsafe bool Configure(byte[] source, byte[] target, byte[] latest, ulong[] dropped, int sourceWidth, int release)
+        {
+            fixed (byte* from = source, to = target, catalog = latest)
+            fixed (ulong* owners = dropped)
+                return ConfigureRecordWorkers((int)from, source.Length, (int)to, target.Length, (int)catalog, latest.Length,
+                    (int)owners, checked(dropped.Length * sizeof(ulong)), sourceWidth, release);
+        }
+
+        public unsafe bool SetDropped(ulong[] dropped)
+        {
+            fixed (ulong* address = dropped)
+                return SetRecordWorkerDrops((int)address, checked(dropped.Length * sizeof(ulong)));
+        }
+
+        public unsafe int Submit(ReadOnlySpan<byte> input, RvtIO.Writing.DowngradeRecordBatch.Operation mode)
+        {
+            fixed (byte* address = input) return SubmitRecords((int)address, input.Length, (int)mode);
+        }
+
+        public unsafe int Collect(int ticket, Span<byte> output)
+        {
+            fixed (byte* address = output) return CollectRecords(ticket, (int)address, output.Length);
+        }
+    }
+
+    [JSImport("recordConfigure", "operation")]
+    private static partial bool ConfigureRecordWorkers(int source, int sourceLength, int target, int targetLength,
+        int latest, int latestLength, int dropped, int droppedLength, int sourceWidth, int release);
+
+    [JSImport("recordSetDropped", "operation")]
+    private static partial bool SetRecordWorkerDrops(int address, int length);
+
+    [JSImport("recordSubmit", "operation")]
+    private static partial int SubmitRecords(int address, int length, int mode);
+
+    [JSImport("recordCollect", "operation")]
+    private static partial int CollectRecords(int ticket, int address, int length);
+#endif
+
+#if RVTIO_EXACT_ZLIB
+    [JSExport]
+    internal static string ExactZlibCounts() => $"{ExactZlibCount(1)},{ExactZlibCount(0)}";
+
+    [System.Runtime.InteropServices.DllImport("RvtInflateMember", EntryPoint = "rvtio_exact_zlib_count")]
+    private static extern uint ExactZlibCount(int accepted);
+#endif
 
 #if !MODEL_EXPORT
     [JSExport]
@@ -47,7 +145,81 @@ internal static partial class Runner
     [JSExport]
     internal static string Run(string tool, string arguments) => Run(tool, arguments, ifcScratch: false, directScratch: false);
 
+#if IOEXTEND_DOWNGRADE_PAYLOAD_CACHE
+    private static string payloadCacheStats = "{}";
+
+    [JSExport]
+    internal static string RunDowngradeWithPayloadCache(string arguments)
+    {
+        payloadCacheStats = "{}";
+        RvtIO.Writing.DowngradeWriter.CreatePayloadCache = OpenPayloadCache;
+        RvtIO.Writing.DowngradeWriter.PayloadCacheCompleted = completed =>
+        {
+            payloadCacheStats = FormattableString.Invariant(
+                $"{completed.BytesStored},{completed.Hits},{completed.BytesReused},{(completed.Failed ? 1 : 0)}");
+        };
+        try { return Run("RvtIO.Cli", arguments); }
+        finally
+        {
+            RvtIO.Writing.DowngradeWriter.CreatePayloadCache = null;
+            RvtIO.Writing.DowngradeWriter.PayloadCacheCompleted = null;
+        }
+    }
+
+    private static RvtIO.Writing.DowngradePayloadCache? OpenPayloadCache()
+    {
+        try
+        {
+            var stream = new FileStream("/scratch/downgrade-payloads", FileMode.Create,
+                FileAccess.ReadWrite, FileShare.None, 128 * 1024);
+            return new RvtIO.Writing.DowngradePayloadCache(stream, 1 << 30);
+        }
+        catch (IOException) { return null; }
+    }
+
+    [JSExport]
+    internal static string PayloadCacheStats() => payloadCacheStats;
+#endif
+
+#if IOEXTEND_PARALLEL_DOWNGRADE_GZIP
+    [JSExport]
+    internal static string RunDowngradeWithCompression(string arguments, int capacity)
+    {
+        if (capacity is < 1 or > 16) throw new ArgumentOutOfRangeException(nameof(capacity));
+        var queue = new BrowserGzipQueue(capacity);
+        var previous = RvtIO.Writing.DowngradePartitionRewriter.CreateGzipQueue;
+        RvtIO.Writing.DowngradePartitionRewriter.CreateGzipQueue = () => queue;
+        try { return Run("RvtIO.Cli", arguments); }
+        finally { RvtIO.Writing.DowngradePartitionRewriter.CreateGzipQueue = previous; }
+    }
+
+    private sealed class BrowserGzipQueue(int capacity) : RvtIO.Writing.DowngradePartitionRewriter.IGzipQueue
+    {
+        public int Capacity { get; } = capacity;
+
+        public unsafe int Submit(ReadOnlySpan<byte> input)
+        {
+            fixed (byte* address = input) return SubmitGzip((int)address, input.Length);
+        }
+
+        public unsafe int Collect(int ticket, Span<byte> output)
+        {
+            fixed (byte* address = output) return CollectGzip(ticket, (int)address, output.Length);
+        }
+    }
+
+    [JSImport("gzipSubmit", "operation")]
+    private static partial int SubmitGzip(int address, int length);
+
+    [JSImport("gzipCollect", "operation")]
+    private static partial int CollectGzip(int ticket, int address, int length);
+#endif
+
 #if MODEL_EXPORT && RVT_PARTITION_SCRATCH
+    [JSExport]
+    internal static string RunIfcFromSource(string arguments) =>
+        Run("RvtIO.Cli", arguments, ifcScratch: false, directScratch: false, ifcFromSource: true);
+
     [JSExport]
     internal static string RunIfcWithScratch(string arguments) => Run("RvtIO.Cli", arguments, ifcScratch: true, directScratch: false);
 
@@ -71,7 +243,7 @@ internal static partial class Runner
     }
 #endif
 
-    private static string Run(string tool, string arguments, bool ifcScratch, bool directScratch)
+    private static string Run(string tool, string arguments, bool ifcScratch, bool directScratch, bool ifcFromSource = false)
     {
         string[] args = JsonSerializer.Deserialize<string[]>(arguments) ?? throw new ArgumentException("Не заданы аргументы.");
 #if MODEL_EXPORT
@@ -95,12 +267,12 @@ internal static partial class Runner
             Console.SetError(errors);
             int exitCode;
 #if MODEL_EXPORT && RVT_PARTITION_SCRATCH
-            if (ifcScratch)
+            var cli = assembly.EntryPoint?.DeclaringType;
+            var sourceIfc = ifcFromSource
+                ? cli?.GetMethod("RunIfcFromSource", BindingFlags.Static | BindingFlags.NonPublic)
+                : null;
+            if (ifcScratch || sourceIfc != null)
             {
-                var run = assembly.EntryPoint!.DeclaringType!.GetMethod("RunIfcWithScratch", BindingFlags.Static | BindingFlags.NonPublic)
-                    ?? throw new InvalidOperationException("Не найден обработчик экспорта IFC с временным хранилищем.");
-                using var archive = directScratch ? (Stream)new BrowserScratchStream(triangles: true) : OpenScratch("/scratch/export");
-                Func<Stream> partitions = directScratch ? () => new BrowserScratchStream() : () => OpenScratch("/scratch/partitions");
                 ReportTiming($"IFC processors: {Environment.ProcessorCount}");
                 var progress = new InlineProgress<RvtReadProgress>(update =>
                 {
@@ -109,7 +281,16 @@ internal static partial class Runner
                     else
                         ReportProgress(update.Phase, update.Completed, update.Total);
                 });
-                exitCode = (int)run.Invoke(null, [args, partitions, archive, progress])!;
+                if (sourceIfc != null)
+                    exitCode = (int)sourceIfc.Invoke(null, [args, progress])!;
+                else
+                {
+                    var run = cli?.GetMethod("RunIfcWithScratch", BindingFlags.Static | BindingFlags.NonPublic)
+                        ?? throw new InvalidOperationException("Не найден обработчик экспорта IFC с временным хранилищем.");
+                    using var archive = directScratch ? (Stream)new BrowserScratchStream(triangles: true) : OpenScratch("/scratch/export");
+                    Func<Stream> partitions = directScratch ? () => new BrowserScratchStream() : () => OpenScratch("/scratch/partitions");
+                    exitCode = (int)run.Invoke(null, [args, partitions, archive, progress])!;
+                }
             }
             else
 #endif
@@ -191,6 +372,7 @@ internal static partial class Runner
                     ReportProgress(update.Phase, update.Completed, update.Total);
             }),
 #if RVT_PARTITION_SCRATCH
+            ReadSourceSceneGeometry = true,
             MeshProgress = new InlineProgress<(int Completed, int Total)>(update =>
                 ReportProgress("meshes", update.Completed, update.Total)),
 #endif
@@ -199,7 +381,6 @@ internal static partial class Runner
         if (directScratch)
         {
             options.ModelKey = Path.GetFileName(input);
-            options.ReadSourceSceneGeometry = true;
             options.CreatePartitionScratch = () => new BrowserScratchStream();
             using var source = File.OpenRead(input);
             using var archive = new BrowserScratchStream(triangles: true);

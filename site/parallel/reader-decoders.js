@@ -1,3 +1,5 @@
+import { inflatePartitionMember, planPartitionInflation } from './partition-inflate.js';
+
 const shardCapacity = 16 * 1024 * 1024;
 const namesCapacity = 4 * 1024 * 1024;
 const initialGeometryBatchBytes = 128 * 1024;
@@ -219,62 +221,6 @@ function recoveryWork(inputs) {
   }
   if (ends[ends.length - 1] < length) ends.push(length);
   return { next: new Int32Array(new SharedArrayBuffer(4)), input, ends };
-}
-
-const inflateBudget = 32 * 1024 * 1024;
-
-function planPartitionInflation(input) {
-  if (input.length < 4 || input.length > inflateBudget) throw new Error('Invalid partition gzip packet.');
-  const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
-  const count = view.getUint32(0, true);
-  if (count < 2 || count > 128 || 4 + 4 * count > input.length) throw new Error('Invalid gzip member count.');
-  const jobs = [];
-  let start = 4 + 4 * count,
-    outputStart = 0;
-  for (let i = 0; i < count; i++) {
-    const length = view.getUint32(4 + 4 * i, true);
-    const end = start + length;
-    if (length < 18 || end > input.length) throw new Error('Invalid gzip member bounds.');
-    const outputEnd = outputStart + view.getUint32(end - 4, true);
-    if (outputEnd > inflateBudget) throw new Error('Partition gzip output exceeds the batch budget.');
-    jobs.push({ start, end, outputStart, outputEnd });
-    start = end;
-    outputStart = outputEnd;
-  }
-  if (start !== input.length || outputStart === 0) throw new Error('Invalid partition gzip packet length.');
-  return { jobs, outputLength: outputStart };
-}
-
-async function inflatePartitionMember(source, job, output) {
-  let position = job.start;
-  const input = new ReadableStream({
-    pull(controller) {
-      if (position === job.end) {
-        controller.close();
-        return;
-      }
-      const next = Math.min(position + 8 * 1024, job.end);
-      controller.enqueue(source.slice(position, next));
-      position = next;
-    },
-  });
-  const reader = input.pipeThrough(new DecompressionStream('gzip')).getReader();
-  let offset = job.outputStart;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value.length > job.outputEnd - offset) {
-        await reader.cancel();
-        throw new Error('Partition gzip member exceeds its declared length.');
-      }
-      output.set(value, offset);
-      offset += value.length;
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  if (offset !== job.outputEnd) throw new Error('Partition gzip member length differs.');
 }
 
 function indexR22Jobs(sourceLength, plan) {

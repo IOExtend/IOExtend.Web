@@ -1,8 +1,29 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import test from 'node:test';
-import { runOperation } from './wwwroot/operation-worker.js';
+import { eligibleRecordWorkerCount, runOperation } from './wwwroot/operation-worker.js';
 
 const MiB = 1024 * 1024;
+
+test('increases the downgrade record pool for large models on a wide host', t => {
+  const previousIsolation = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
+  t.after(() => {
+    if (previousIsolation) Object.defineProperty(globalThis, 'crossOriginIsolated', previousIsolation);
+    else delete globalThis.crossOriginIsolated;
+  });
+  Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: true });
+  const hardware = { hardwareConcurrency: 24, deviceMemory: 8 };
+  t.mock.getter(globalThis, 'navigator', () => hardware);
+
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 8);
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB - 1), 4);
+  hardware.hardwareConcurrency = 23;
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 4);
+  hardware.deviceMemory = 4;
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 2);
+  hardware.hardwareConcurrency = 1;
+  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 0);
+});
 
 async function run(t, name, format, size, readInput, response = { exitCode: 0, output: '', diagnostics: '' }, options = {}) {
   const slices = [];
@@ -35,10 +56,12 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
   } };
 
   const input = { stream_ops: {} };
+  const profileInput = { stream_ops: {} };
   const fs = {
-    mkdir() {},
+    mkdir(path) { options.onMkdir?.(path); },
+    unlink(path) { options.onUnlink?.(path); },
     writeFile() {},
-    lookupPath() { return { node: input }; },
+    lookupPath(path) { return { node: path.startsWith('/target-profile/') ? profileInput : input }; },
     analyzePath() { return { exists: true }; },
     stat() { return { size: 1 }; },
     readFile() { return Uint8Array.of(1); },
@@ -47,12 +70,28 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
   };
   const runtime = {
     Module: { FS: fs },
-    setModuleImports() {},
+    setModuleImports(_module, imports) { options.onImports?.(imports); },
+    localHeapViewU8: options.getHeap,
     getConfig() { return {}; },
     async getAssemblyExports() {
       return {
         Runner: {
-          ReadRevitVersion() { return 2026; },
+          EnableSourceGeometryQueue: options.enableGeometry,
+          EnableSourceNameQueue: options.enableNames,
+          ReadRevitVersion(path) {
+            if (!path.startsWith('/target-profile/')) return 2026;
+            const metadata = new Uint8Array(1);
+            assert.equal(profileInput.stream_ops.read(null, metadata, 0, 1, 0), 1);
+            if (!metadata[0]) throw new Error('Invalid profile metadata.');
+            return 2000 + metadata[0];
+          },
+          RunIfcFromSource: options.onIfcSource && (args => {
+            options.onIfcSource(JSON.parse(args));
+            return JSON.stringify(response);
+          }),
+          RunDowngradeWithCompression: options.runWithCompression,
+          RunDowngradeWithRecordWorkers: options.runWithRecordWorkers,
+          RunDowngradeWithPayloadCache: options.runWithPayloadCache,
           Run(tool, args) {
             options.onRun?.(tool, JSON.parse(args), fs);
             readInput?.((position, count) => {
@@ -72,14 +111,16 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
       return this;
     },
     withModuleConfig() { return this; },
+    withResourceLoader() { return this; },
     async create() { return runtime; },
   };
   await runOperation(dotnet, {
-    file, format, target: options.target, allowLoss: options.allowLoss,
+    file, format, target: options.target, targetProfile: options.targetProfile, allowLoss: options.allowLoss,
     scratchDirectory: options.scratchDirectory, sceneFormats: options.sceneFormats,
-  });
+    sourceGeometryWorkers: options.sourceGeometryWorkers,
+  }, options.enableRecordWorkers);
   const result = messages.at(-1);
-  if (response.exitCode !== 0 || options.sceneFormats) return result;
+  if (response.exitCode !== 0 || options.sceneFormats || options.expectFailure) return result;
   assert.ok(result?.file instanceof File, JSON.stringify(result));
   return slices;
 }
@@ -109,6 +150,22 @@ test('Navisworks IFC keeps the smaller input window', async t => {
   assert.deepEqual(slices, [[0, 64 * 1024]]);
 });
 
+for (const format of ['ifc', 'ifc-parameters']) {
+  test(`Revit ${format} without OPFS uses the source schema`, async t => {
+    let calls = 0;
+    await run(t, 'model.rvt', format, MiB, undefined, undefined, {
+      onRun: () => assert.fail('The worker used the legacy CLI entry point.'),
+      onIfcSource(args) {
+        calls++;
+        assert.match(args[0], /\.rvt$/);
+        assert.match(args[1], /\.ifc$/);
+        assert.equal(args.includes('--ifc-revit-parameters'), format === 'ifc-parameters');
+      },
+    });
+    assert.equal(calls, 1);
+  });
+}
+
 for (const format of ['html', 'glb', 'obj']) {
   test(`Revit ${format} uses the larger input window`, async t => {
     const slices = await run(t, 'model.rvt', format, 8 * MiB, read => {
@@ -117,6 +174,55 @@ for (const format of ['html', 'glb', 'obj']) {
     assert.deepEqual(slices, [[0, 4 * MiB]]);
   });
 }
+
+test('Revit HTML export lends its current heap to the name workers', async t => {
+  const previousIsolation = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
+  const previousWorker = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: true });
+  t.mock.getter(globalThis, 'navigator', () => ({ hardwareConcurrency: 2 }));
+  t.after(() => {
+    if (previousIsolation) Object.defineProperty(globalThis, 'crossOriginIsolated', previousIsolation);
+    else delete globalThis.crossOriginIsolated;
+    if (previousWorker) Object.defineProperty(globalThis, 'Worker', previousWorker);
+    else delete globalThis.Worker;
+  });
+  Object.defineProperty(globalThis, 'Worker', { configurable: true, value: class {
+    postMessage(message) {
+      if (message.slot) {
+        this.slot = message.slot;
+        this.onmessage({ data: { ready: true } });
+      } else if (message.nameIds) {
+        Atomics.store(this.slot.state, 0, 0);
+      } else {
+        assert.equal(message.scanNames, true);
+        this.slot.output[0] = this.slot.input[0];
+        Atomics.store(this.slot.state, 1, 4);
+        Atomics.store(this.slot.state, 0, 2);
+      }
+    }
+    terminate() {}
+  } });
+
+  let heap = Uint8Array.of(0, 41);
+  let imports;
+  let capacity;
+  await run(t, 'model.rvt', 'html', MiB, undefined, undefined, {
+    scratchDirectory: {},
+    sourceGeometryWorkers: 4,
+    enableGeometry() {},
+    enableNames(count) { capacity = count; },
+    getHeap: () => heap,
+    onImports(value) { imports = value; },
+    onRun() {
+      assert.equal(capacity, 1);
+      heap = Uint8Array.of(0, 42);
+      assert.ok(imports.nameConfigure(Uint8Array.of(1, 0, 0, 0), true));
+      const ticket = imports.nameSubmit(1, 1);
+      assert.deepEqual(imports.nameCollect(ticket), Uint8Array.of(42, 0, 0, 0));
+      imports.nameStop();
+    },
+  });
+});
 
 for (const [format, withScratch, parameters] of [
   ['html', true, 'soft-heap-limit=512m,nursery-size=16m'],
@@ -199,4 +305,142 @@ test('reports downgrade verification when the kernel reads the temporary RVT', a
       assert.equal(phases.at(-1), 'verify');
     },
   });
+});
+
+test('reads the selected local target profile without fetching or buffering the whole file', async t => {
+  t.mock.method(globalThis, 'fetch', () => assert.fail('Fetched a built-in profile.'));
+  const reads = [];
+  const profile = {
+    name: 'template.rvt', size: 80 * MiB,
+    slice(start, end) {
+      reads.push([start, end]);
+      return { start: 24, end: 24 + end - start };
+    },
+  };
+  let ran = false;
+  await run(t, 'model.rvt', 'downgrade', MiB, undefined, undefined, {
+    target: 2024,
+    targetProfile: profile,
+    onRun(tool, args) {
+      ran = true;
+      assert.equal(args[args.indexOf('--target-profile') + 1], '/target-profile/template.rvt');
+      assert.equal(args.includes('--allow-loss'), false);
+    },
+  });
+  assert.ok(ran);
+  assert.deepEqual(reads, [[0, 64 * 1024]]);
+});
+
+for (const [name, bytes] of [
+  ['other-year.rvt', [25]], ['damaged.rvt', [0]], ['empty.rvt', []], ['family.rfa', [24]],
+]) {
+  test(`refuses invalid target profile ${name}`, async t => {
+    t.mock.method(globalThis, 'fetch', () => assert.fail('Fell back to the built-in profile.'));
+    const result = await run(t, 'model.rvt', 'downgrade', MiB, undefined, undefined, {
+      target: 2024,
+      targetProfile: {
+        name, size: bytes.length,
+        slice() { return { start: bytes[0], end: bytes[0] + 1 }; },
+      },
+      onRun() { assert.fail('Started downgrade with an invalid profile.'); },
+      expectFailure: true,
+    });
+    assert.deepEqual(result.localized, { key: 'invalidTargetProfile', values: { year: 2024 } });
+  });
+}
+
+test('uses the serial downgrade when shared browser memory is unavailable', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(1)));
+  let ran = false;
+  await run(t, 'model.rvt', 'downgrade', 96 * MiB, undefined, undefined, {
+    target: 2024,
+    onRun() { ran = true; },
+    enableRecordWorkers: true,
+    runWithCompression() { assert.fail('Started shared-memory compression without isolation'); },
+    runWithRecordWorkers() { assert.fail('Started record workers without isolation'); },
+  });
+  assert.ok(ran);
+});
+
+test('uses the ordinary downgrade when the browser has no operation scratch directory', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(1)));
+  let ran = false;
+  await run(t, 'model.rvt', 'downgrade', MiB, undefined, undefined, {
+    target: 2024,
+    onRun() { ran = true; },
+    runWithPayloadCache() { assert.fail('Started disk caching without an operation scratch directory'); },
+  });
+  assert.ok(ran);
+});
+
+test('routes an available downgrade payload cache through its own scratch entry point', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(1)));
+  const previousHandle = Object.getOwnPropertyDescriptor(globalThis, 'FileSystemFileHandle');
+  t.after(() => {
+    if (previousHandle) Object.defineProperty(globalThis, 'FileSystemFileHandle', previousHandle);
+    else delete globalThis.FileSystemFileHandle;
+  });
+  let closed = 0;
+  class ScratchFile {
+    async createSyncAccessHandle() {
+      return { close() { closed++; } };
+    }
+  }
+  Object.defineProperty(globalThis, 'FileSystemFileHandle', { configurable: true, value: ScratchFile });
+  const events = [];
+  await run(t, 'model.rvt', 'downgrade', MiB, undefined, undefined, {
+    target: 2024,
+    scratchDirectory: { getFileHandle: async () => new ScratchFile() },
+    onMkdir: path => { if (path === '/scratch') events.push(path); },
+    onUnlink: path => events.push(path),
+    onRun: () => assert.fail('The ordinary CLI bypassed the downgrade cache.'),
+    runWithPayloadCache(argumentsJson) {
+      assert.equal(JSON.parse(argumentsJson)[0], 'downgrade');
+      events.push('downgrade');
+      return JSON.stringify({ exitCode: 0, output: '', diagnostics: '' });
+    },
+  });
+  assert.deepEqual(events, ['/scratch', 'downgrade', '/scratch/downgrade-payloads']);
+  assert.equal(closed, 25);
+});
+
+test('uses the record pool when the optional downgrade cache is also published', async t => {
+  class RecordWorker {
+    postMessage() { queueMicrotask(() => this.onmessage({ data: { ready: true } })); }
+    terminate() {}
+  }
+  class ScratchFile {
+    async createSyncAccessHandle() { return { close() {} }; }
+  }
+  for (const [name, value] of Object.entries({
+    crossOriginIsolated: true, Worker: RecordWorker, FileSystemFileHandle: ScratchFile,
+  })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+  }
+  t.mock.getter(globalThis, 'navigator', () => ({ hardwareConcurrency: 4, deviceMemory: 4 }));
+  t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(1)));
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      return next(specifier === './downgrade-record-pool.js'
+        ? new URL('./parallel/records/downgrade-record-pool.js', import.meta.url).href : specifier, context);
+    },
+  });
+  t.after(() => hook.deregister());
+  let ran = false;
+  await run(t, 'model.rvt', 'downgrade', 96 * MiB, undefined, undefined, {
+    target: 2024,
+    enableRecordWorkers: true,
+    scratchDirectory: { getFileHandle: async () => new ScratchFile() },
+    onRun() { assert.fail('Expected the record pool entry point'); },
+    runWithPayloadCache() { assert.fail('The optional payload cache replaced the record pool'); },
+    runWithRecordWorkers(args, capacity) {
+      assert.equal(JSON.parse(args)[0], 'downgrade');
+      assert.equal(capacity, 2);
+      ran = true;
+      return JSON.stringify({ exitCode: 0, output: '', diagnostics: '' });
+    },
+  });
+  assert.ok(ran);
 });

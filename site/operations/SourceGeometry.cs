@@ -1,0 +1,131 @@
+#if RVT_PARTITION_SCRATCH
+using System.Runtime.InteropServices.JavaScript;
+using System.Runtime.InteropServices;
+using RvtIO;
+using RvtIO.Parsing;
+
+#if MODEL_EXPORT
+internal static partial class Runner
+#else
+internal static partial class Program
+#endif
+{
+    private const string WallGeometryMode = "";
+    private static Func<byte[], byte[]>? decodeGeometry;
+    private static BrowserNameScan.Worker? nameWorker;
+
+    [JSExport]
+    internal static void EnableSourceGeometryQueue(int capacity)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(capacity, 8);
+        BrowserSourceGeometry.QueueFactory = (schema, includeDetailLevels) =>
+            ConfigureGeometryQueue(TfSchemaReader.WriteJson(schema), includeDetailLevels)
+                ? new GeometryQueue(capacity) : null;
+        BrowserPendingGeometry.QueueFactory = () =>
+            ConfigureGeometryQueue(null, false) ? new GeometryQueue(capacity) : null;
+        RvtFileReader.BrowserWallGeometryQueueFactory = () =>
+            ConfigureGeometryQueue(WallGeometryMode, false) ? new GeometryQueue(capacity) : null;
+    }
+
+    [JSExport]
+    internal static void ConfigureSourceGeometryWorker(string? schema, bool includeDetailLevels) =>
+        decodeGeometry = schema switch
+        {
+            null => BrowserPendingGeometry.DecodeWorkerBatch,
+            WallGeometryMode => RvtFileReader.DecodeBrowserWallGeometryPacket,
+            _ => new BrowserSourceGeometry.Worker(TfSchemaReader.ReadJson(schema), includeDetailLevels).Decode,
+        };
+
+    [JSExport]
+    internal static byte[] DecodeSourceGeometryPacket(byte[] input) =>
+        (decodeGeometry ?? throw new InvalidOperationException("The geometry worker has no schema."))(input);
+
+    [JSExport]
+    internal static void EnableSourceNameQueue(int capacity)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(capacity, 8);
+        BrowserNameScan.QueueFactory = (ids, namesAndCaptionsOnly) =>
+            ConfigureNameQueue(MemoryMarshal.AsBytes(ids.ToArray().AsSpan()).ToArray(), namesAndCaptionsOnly)
+                ? new NameQueue(capacity) : null;
+    }
+
+    [JSExport]
+    internal static void ConfigureSourceNameWorker(byte[] ids, bool namesAndCaptionsOnly)
+    {
+        if (ids.Length % sizeof(uint) != 0) throw new InvalidDataException("Truncated Revit name scan index.");
+        decodeGeometry = null;
+        nameWorker = new(MemoryMarshal.Cast<byte, uint>(ids.AsSpan()).ToArray().ToHashSet(), namesAndCaptionsOnly);
+    }
+
+    [JSExport]
+    internal static byte[] ScanSourceNames(byte[] input) =>
+        (nameWorker ?? throw new InvalidOperationException("The name worker has no element index.")).Scan(input);
+
+    private sealed class GeometryQueue(int capacity) : BrowserSourceGeometry.IQueue
+    {
+        private const int MaxReplyLength = 16 * 1024 * 1024 + 16;
+        private byte[] reply = [];
+
+        public int Capacity { get; } = capacity;
+        public int Submit(Span<byte> packet) => SubmitGeometryPacket(packet);
+        public byte[] Collect(int ticket) => CollectGeometryPacket(ticket);
+
+        public ReadOnlyMemory<byte> CollectBuffered(int ticket)
+        {
+            int length = GetGeometryReplyLength(ticket);
+            if (length == 0) return default;
+            if (reply.Length < length)
+                reply = new byte[Math.Max(length, Math.Min(reply.Length * 2, MaxReplyLength))];
+            return CopyGeometryReply(ticket, reply.AsSpan(0, length)) ? reply.AsMemory(0, length) : default;
+        }
+
+        public void Dispose() => StopGeometryQueue();
+    }
+
+    private sealed class NameQueue(int capacity) : BrowserNameScan.IQueue
+    {
+        public int Capacity { get; } = capacity;
+
+        public unsafe int Submit(ReadOnlySpan<byte> chunk)
+        {
+            fixed (byte* address = chunk)
+                return SubmitNameChunk((int)address, chunk.Length);
+        }
+
+        public byte[] Collect(int ticket) => CollectNameChunk(ticket);
+        public void Dispose() => StopNameQueue();
+    }
+
+    [JSImport("geometryConfigure", "operation")]
+    private static partial bool ConfigureGeometryQueue(string? schema, bool includeDetailLevels);
+
+    [JSImport("geometrySubmit", "operation")]
+    private static partial int SubmitGeometryPacket([JSMarshalAs<JSType.MemoryView>] Span<byte> packet);
+
+    [JSImport("geometryCollect", "operation")]
+    private static partial byte[] CollectGeometryPacket(int ticket);
+
+    [JSImport("geometryReplyLength", "operation")]
+    private static partial int GetGeometryReplyLength(int ticket);
+
+    [JSImport("geometryCopyReply", "operation")]
+    private static partial bool CopyGeometryReply(int ticket, [JSMarshalAs<JSType.MemoryView>] Span<byte> destination);
+
+    [JSImport("geometryStop", "operation")]
+    private static partial void StopGeometryQueue();
+
+    [JSImport("nameConfigure", "operation")]
+    private static partial bool ConfigureNameQueue(byte[] ids, bool namesAndCaptionsOnly);
+
+    [JSImport("nameSubmit", "operation")]
+    private static partial int SubmitNameChunk(int address, int length);
+
+    [JSImport("nameCollect", "operation")]
+    private static partial byte[] CollectNameChunk(int ticket);
+
+    [JSImport("nameStop", "operation")]
+    private static partial void StopNameQueue();
+}
+#endif
