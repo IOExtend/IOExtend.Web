@@ -18,6 +18,8 @@
 
 Подготовка обзорных страниц использует до четырёх браузерных воркеров. Для этого сборке нужны исходники IOViewer с экспортом `buildLocalMeshPackageFromHandle` из `meshStorage.js`. С прежней версией IOViewer страницы подготавливаются последовательно.
 
+При открытии RVT с временным хранилищем просмотрщик может распаковывать независимые сегменты в браузерных воркерах через `DecompressionStream`. Для этого нужна изоляция источника. Когда браузер не поддерживает этот режим или воркер завершается с ошибкой, сегменты распаковывает ядро.
+
 ```powershell
 dotnet publish -c Release -o publish-web -p:RvtIOProgressSource=/path/to/RvtIO -p:IOViewerSource=/path/to/IOViewer
 python -m http.server 8976 --bind 127.0.0.1 --directory publish-web/wwwroot

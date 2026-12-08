@@ -62,6 +62,7 @@ self.onmessage = async ({ data }) => {
   const { file, scratchDirectory, sourceGeometryWorkers } = data;
   let decoders;
   let geometry;
+  let partitionInflater;
   let exhaustedMemory = false;
   let exhaustedStorage = false;
   let trapped = false;
@@ -126,6 +127,18 @@ self.onmessage = async ({ data }) => {
       : dotnet;
     if (revit && scratch.length === 2) runtime.withEnvironmentVariable('RVTIO_COMPACT_FACE_ARCHIVE', '1');
     if (isRvt && scratch.length === 2 && crossOriginIsolated && !threaded && !decoders &&
+        typeof DecompressionStream === 'function') {
+      const capacity = Math.min(4, (navigator.hardwareConcurrency || 1) - 1);
+      if (capacity > 0) {
+        try {
+          const { createPartitionInflater } = await import('./partition-inflate.js');
+          partitionInflater = createPartitionInflater(capacity);
+        } catch (error) {
+          console.warn('Could not load the Revit partition inflater.', error);
+        }
+      }
+    }
+    if (isRvt && scratch.length === 2 && crossOriginIsolated && !threaded && !decoders &&
         profile.parallelSourceGeometry === true && sourceGeometryWorkers === 4) {
       const capacity = Math.min(sourceGeometryWorkers, (navigator.hardwareConcurrency || 1) - 1);
       if (capacity > 0) {
@@ -167,6 +180,7 @@ self.onmessage = async ({ data }) => {
     }
     setModuleImports('viewer', {
       ...decoders?.imports,
+      ...(partitionInflater && { inflatePartitionMembers: partitionInflater.inflate }),
       updateGcProfile(phase, total) {
         if (phase === 'build-model' && total > 0) setSgenPool(1);
       },
@@ -221,6 +235,7 @@ self.onmessage = async ({ data }) => {
         }
       },
       reportProgress(percent, key, completed, total) {
+        if (key === 'phase.class-schema') partitionInflater?.close();
         if (key === 'phase.element-properties') decoders?.retireIdleDecoders();
         checkingContainer = false;
         if (key === 'view.geometry') {
@@ -248,6 +263,11 @@ self.onmessage = async ({ data }) => {
     const { Program } = exports;
     if (geometry) await geometry.start(Program, () => localHeapViewU8().byteLength, localHeapViewU8);
     if (decoders) await decoders.connect(Program, localHeapViewU8);
+    if (partitionInflater) {
+      if (typeof Program.EnableBrowserPartitionInflate === 'function' && await partitionInflater.ready)
+        Program.EnableBrowserPartitionInflate();
+      else partitionInflater.close();
+    }
     const openPaged = data.earlyPreview && Program.OpenPagedModelWithPreview || Program.OpenPagedModel;
     const bytes = scratch.length === 2 && typeof openPaged === 'function'
       ? await openPaged(file.name, file.size)
@@ -275,6 +295,7 @@ self.onmessage = async ({ data }) => {
     console.error = logError;
     geometry?.close();
     decoders?.close();
+    partitionInflater?.close();
     for (const handle of scratch) {
       try {
         handle.close();

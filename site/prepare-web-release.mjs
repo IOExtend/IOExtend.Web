@@ -18,6 +18,7 @@ const template = await readFile(new URL('./wwwroot/index.html', import.meta.url)
 const entries = [
   'site.css', 'operations.css', 'site.js', 'operations.js', 'i18n.js', 'locale.js', 'translations.js',
   'formats.js', 'reader.js', 'reader-host.js', 'reader-profile.js', 'reader-scratch.js', 'viewer-theme.js',
+  'partition-inflate.js', 'partition-inflate-worker.js',
   'export-worker.js', 'downgrade-worker.js', 'operation-worker.js', 'operation-result-storage.js', 'scratch-directory.js',
   'revit-versions.js', ...downgradeProfiles.map(year => `profiles/${year}.rvt`),
   'brand/avatar.png', 'brand/banner.png', 'brand/voxel-building.png',
@@ -148,6 +149,8 @@ async function readReaderModules(ui) {
   const dependencies = ['reader-host.js', 'reader-profile.js', 'viewer-theme.js'];
   if (parallelProfile.test(await readFile(join(ui, 'reader-profile.js'), 'utf8'))) dependencies.push('reader-decoders.js');
   if (reader.includes("from './reader-scratch.js'")) dependencies.push('reader-scratch.js');
+  if (reader.includes("import('./partition-inflate.js')"))
+    dependencies.push('partition-inflate.js', 'partition-inflate-worker.js');
   const modules = await Promise.all(dependencies.map(async name => [name, await readFile(join(ui, name))]));
   return new Map([['reader.js', reader], ...modules]);
 }
