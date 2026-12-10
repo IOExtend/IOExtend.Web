@@ -1,9 +1,6 @@
 const nameInputLimit = 1024 * 1024;
 const inputLimit = 8 * 1024 * 1024;
-const outputLimit = 64 * 1024 * 1024 + 16;
-// A packet above this size is a heavy record. A quarter of the workers, at least one, take such packets and the other
-// packets alike, so that the memory that a heavy decode makes a worker grow to is kept to those workers.
-const heavyInputBytes = 1024 * 1024;
+const outputLimit = 16 * 1024 * 1024 + 16;
 const timeout = 30_000;
 
 export async function createGeometryPool(capacity, binary, useReaderRuntime = false) {
@@ -20,7 +17,6 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
   let workerWasmBytes = [];
   let nextTicket = 0;
   let maxWaiting = 0;
-  const heavySlots = capacity >= 4 ? capacity >> 2 : 0;
   const jobs = new Map();
   const waiting = [];
 
@@ -40,7 +36,6 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
         state: new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT)),
         input: new Uint8Array(new SharedArrayBuffer(inputLimit)),
         output: new Uint8Array(new SharedArrayBuffer(outputLimit)),
-        heavy: index >= capacity - heavySlots,
       };
       const worker = new Worker(decoder, { type: 'module' });
       const ready = new Promise((resolve, reject) => {
@@ -99,10 +94,8 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
   // Replies are taken out of the worker slots as soon as they are complete, and packets that find no free slot wait in
   // the pool, so a slow reply at the head of the consumer's queue does not keep the other workers idle. Tickets are
   // numbers of jobs, not of slots. The pool advances whenever the consumer calls into it.
-  function freeSlot(heavy) {
-    const free = slot => !slot.job && Atomics.load(slot.state, 0) === 0;
-    // A heavy packet runs on a heavy worker only; any other packet takes a heavy worker last.
-    return heavy ? slots.find(slot => slot.heavy && free(slot)) : slots.find(slot => !slot.heavy && free(slot)) ?? slots.find(free);
+  function freeSlot() {
+    return slots.find(slot => !slot.job && Atomics.load(slot.state, 0) === 0);
   }
 
   function start(slot, job, bytes) {
@@ -146,14 +139,10 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
   }
 
   function dispatch() {
-    for (let index = 0; index < waiting.length;) {
-      const job = waiting[index];
-      const slot = freeSlot(job.heavy);
-      if (!slot) {
-        index++;
-        continue;
-      }
-      waiting.splice(index, 1);
+    while (waiting.length) {
+      const slot = freeSlot();
+      if (!slot) return;
+      const job = waiting.shift();
       if (!start(slot, job, job.bytes)) return;
       job.bytes = undefined;
     }
@@ -197,8 +186,8 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
       reap();
       if (!stopped) dispatch();
       if (stopped) return -1;
-      const job = { ticket: nextTicket++, scanNames, heavy: heavySlots > 0 && bytes.length > heavyInputBytes };
-      const slot = waiting.some(item => item.heavy === job.heavy) ? undefined : freeSlot(job.heavy);
+      const job = { ticket: nextTicket++, scanNames };
+      const slot = waiting.length === 0 ? freeSlot() : undefined;
       if (slot) {
         if (!start(slot, job, bytes)) return -1;
       } else {

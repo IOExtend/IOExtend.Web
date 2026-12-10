@@ -95,29 +95,6 @@ test('packets that find no free slot wait in the pool and a finished slot is reu
   assert.equal(pool.stats().completed, 5);
   assert.equal(pool.stats().failures, 0);
 });
-test('a heavy packet runs on a heavy worker only and does not hold up the other packets', async t => {
-  const workers = fakeWorkers(t, false, true);
-  const pool = await createGeometryPool(4);
-  t.after(() => pool.stop());
-  assert.ok(pool.configure('{}', false));
-  const heavy = value => {
-    const bytes = new Uint8Array(1024 * 1024 + 1);
-    bytes[0] = value;
-    return bytes;
-  };
-  const tickets = [heavy(1), heavy(2), Uint8Array.of(3), Uint8Array.of(4), Uint8Array.of(5)].map(bytes => pool.submit(bytes));
-  // One of the four workers is heavy. The second heavy packet waits for it; the other packets use the others.
-  assert.deepEqual(workers.map(worker => worker.decoded), [[3], [4], [5], [1]]);
-  assert.equal(pool.stats().maxWaiting, 1);
-  workers[3].finish();
-  assert.equal(pool.collect(tickets[0])[0], 1);
-  assert.deepEqual(workers[3].decoded, [1, 2]);
-  workers[3].finish();
-  assert.equal(pool.collect(tickets[1])[0], 2);
-  for (const worker of workers.slice(0, 3)) worker.finish();
-  for (const [index, value] of [3, 4, 5].entries()) assert.equal(pool.collect(tickets[index + 2])[0], value);
-  assert.equal(pool.stats().failures, 0);
-});
 test('a failed geometry worker returns an empty reply for local decoding', async t => {
   const workers = fakeWorkers(t, true);
   const pool = await createGeometryPool(2);

@@ -69,7 +69,7 @@ internal static partial class Program
 
     private sealed class GeometryQueue(int capacity) : BrowserSourceGeometry.IQueue
     {
-        private const int MaxReplyLength = 64 * 1024 * 1024 + 16;
+        private const int MaxReplyLength = 16 * 1024 * 1024 + 16;
         private byte[] reply = [];
 
         public int Capacity { get; } = capacity * QueueDepth;
