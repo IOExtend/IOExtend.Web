@@ -276,7 +276,9 @@ internal static partial class Runner
                 ReportTiming($"IFC processors: {Environment.ProcessorCount}");
                 var progress = new InlineProgress<RvtReadProgress>(update =>
                 {
-                    if (update.GeometryBlocks is { } blocks)
+                    if (update.Elements is int elements)
+                        ReportElementTable(elements);
+                    else if (update.GeometryBlocks is { } blocks)
                         ReportProgress("geometry-blocks", blocks.Completed, blocks.Total);
                     else
                         ReportProgress(update.Phase, update.Completed, update.Total);
@@ -351,6 +353,10 @@ internal static partial class Runner
         [JSMarshalAs<JSType.Number>] long completed, [JSMarshalAs<JSType.Number>] long total);
 
 #if MODEL_EXPORT
+    // The host may end the read here, by throwing, when the element table says the model is too large for its memory plan.
+    [JSImport("reportElementTable", "operation")]
+    private static partial void ReportElementTable(int elements);
+
     private static string ExportScene(string tool, string[] args, bool directScratch, bool batch = false)
     {
         if (!batch && args.Length != 2) throw new ArgumentException("Не заданы пути к файлам.");
@@ -364,11 +370,13 @@ internal static partial class Runner
         {
             ReadProgress = new InlineProgress<RvtReadProgress>(update =>
             {
+                if (update.Elements is int elements)
+                    ReportElementTable(elements);
 #if RVT_PARTITION_SCRATCH
-                if (update.GeometryBlocks is { } blocks)
+                else if (update.GeometryBlocks is { } blocks)
                     ReportProgress("geometry-blocks", blocks.Completed, blocks.Total);
-                else
 #endif
+                else
                     ReportProgress(update.Phase, update.Completed, update.Total);
             }),
 #if RVT_PARTITION_SCRATCH

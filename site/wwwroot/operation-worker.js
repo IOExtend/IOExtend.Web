@@ -1,8 +1,10 @@
 import { exportFormats, extensionOf, isRevit } from './formats.js';
 import { targetReleases } from './revit-versions.js';
 import { createResultStorage, revitTemporaryPrefix } from './operation-result-storage.js';
+import { relaxedGcElementLimit, relaxedGcParams } from './relaxed-gc.js';
 
 const downgradePayloadPath = '/scratch/downgrade-payloads';
+const memoryMessage = /Garbage collector could not allocate|Out of memory|Cannot enlarge memory/i;
 
 function fail(key, values) {
   throw Object.assign(new Error(key), { localized: { key, values } });
@@ -47,8 +49,10 @@ function mountInput(fs, directory, file, onRead, windowSize) {
   return path;
 }
 
-export async function runOperation(dotnet, { file, format, sceneFormats, target, targetProfile, scratchDirectory, allowLoss, sourceGeometryWorkers }, useRecordWorkers = false) {
+export async function runOperation(dotnet, { file, format, sceneFormats, target, targetProfile, scratchDirectory, allowLoss, sourceGeometryWorkers, relaxedGc }, useRecordWorkers = false) {
   let memoryError;
+  let heavyModel = false;
+  let relaxed = false;
   let localStorage;
   let gzip;
   let records;
@@ -98,7 +102,8 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
 
     stage('runtime');
     const nurserySize = revitIfc ? 32 : revitScene ? 16 : 0;
-    const gcParameters = garbageCollectorParams(scratchDirectory ? nurserySize : 0, recordWorkers);
+    relaxed = relaxedGc === true && revitScene && Boolean(scratchDirectory);
+    const gcParameters = relaxed ? relaxedGcParams : garbageCollectorParams(scratchDirectory ? nurserySize : 0, recordWorkers);
     const builder = !probe && isRevit(file.name)
       ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', gcParameters)
       : dotnet;
@@ -124,8 +129,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     const runtime = await exportBuilder.withModuleConfig({
       printErr(message) {
         const line = String(message);
-        if (/Garbage collector could not allocate|Out of memory|Cannot enlarge memory/i.test(line))
-          memoryError = line;
+        if (memoryMessage.test(line)) memoryError = line;
         console.error(line);
       },
     }).create();
@@ -142,6 +146,11 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     }
     runtime.setModuleImports('operation', {
       reportProgress: stage,
+      reportElementTable(elements) {
+        if (!relaxed || elements <= relaxedGcElementLimit) return;
+        heavyModel = true;
+        throw new Error('The model is too large for the relaxed collector.');
+      },
       ...geometry?.imports,
       recordConfigure(source, sourceLength, target, targetLength, latest, latestLength, dropped, droppedLength, sourceWidth, release) {
         return records?.configure({
@@ -356,6 +365,10 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       response = Runner.Run(downgrade ? 'RvtIO.Cli' : spec.tool, argumentsJson);
     }
     const result = JSON.parse(response);
+    if (relaxed && (heavyModel || (result.exitCode !== 0 && outOfMemory(memoryError ?? result.error)))) {
+      self.postMessage({ restartStrict: true });
+      return;
+    }
     const diagnostics = [result.output.trim(), result.diagnostics.trim()].filter(Boolean).join('\n');
     const exists = path => fs.analyzePath(path).exists;
     const stem = file.name.slice(0, -extensionOf(file.name).length);
@@ -407,6 +420,10 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     self.postMessage({ file: resultFile, report: reportFile, diagnostics, storedLocally: Boolean(localFile) });
   } catch (error) {
     const message = error?.message;
+    if (relaxed && (heavyModel || outOfMemory(memoryError ?? message) || error?.name === 'OutOfMemoryException')) {
+      self.postMessage({ restartStrict: true });
+      return;
+    }
     self.postMessage(memoryError || error?.name === 'OutOfMemoryException'
       ? { localized: { key: 'operationMemory' }, diagnostics: memoryError ?? message }
       : { error: error?.localized ? undefined : message, localized: error?.localized ?? (!message ? { key: 'processFailed' } : undefined) });
@@ -419,11 +436,18 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
   }
 }
 
+function outOfMemory(text) {
+  return memoryMessage.test(text ?? '') || /OutOfMemoryException/i.test(text ?? '');
+}
+
+// Eight workers beat four on a 24-thread host for the large sources measured; smaller sources are not measured.
+const wideRecordPoolBytes = 128 * 1024 * 1024;
+
 export function eligibleRecordWorkerCount(enabled, size) {
   if (!enabled || !globalThis.crossOriginIsolated || size < 64 * 1024 * 1024) return 0;
   const cores = navigator.hardwareConcurrency || 1;
   const highMemory = navigator.deviceMemory >= 8;
-  if (highMemory && cores >= 24 && size >= 1024 * 1024 * 1024) return 8;
+  if (highMemory && cores >= 24 && size >= wideRecordPoolBytes) return 8;
   return Math.max(0, Math.min(highMemory ? 4 : 2, cores - 1));
 }
 

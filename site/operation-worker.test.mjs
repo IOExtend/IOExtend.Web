@@ -16,7 +16,9 @@ test('increases the downgrade record pool for large models on a wide host', t =>
   t.mock.getter(globalThis, 'navigator', () => hardware);
 
   assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 8);
-  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB - 1), 4);
+  assert.equal(eligibleRecordWorkerCount(true, 128 * MiB), 8);
+  assert.equal(eligibleRecordWorkerCount(true, 128 * MiB - 1), 4);
+  assert.equal(eligibleRecordWorkerCount(true, 64 * MiB - 1), 0);
   hardware.hardwareConcurrency = 23;
   assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 4);
   hardware.deviceMemory = 4;
@@ -117,7 +119,7 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
   await runOperation(dotnet, {
     file, format, target: options.target, targetProfile: options.targetProfile, allowLoss: options.allowLoss,
     scratchDirectory: options.scratchDirectory, sceneFormats: options.sceneFormats,
-    sourceGeometryWorkers: options.sourceGeometryWorkers,
+    sourceGeometryWorkers: options.sourceGeometryWorkers, relaxedGc: options.relaxedGc,
   }, options.enableRecordWorkers);
   const result = messages.at(-1);
   if (response.exitCode !== 0 || options.sceneFormats || options.expectFailure) return result;
@@ -244,6 +246,79 @@ for (const [format, withScratch, parameters] of [
   });
 }
 
+for (const [format, relaxedGc, withScratch, parameters] of [
+  ['html', true, true, 'nursery-size=64m'],
+  ['glb', true, true, 'nursery-size=64m'],
+  ['obj', true, true, 'nursery-size=64m'],
+  ['html', false, true, 'soft-heap-limit=512m,nursery-size=16m'],
+  ['html', undefined, true, 'soft-heap-limit=512m,nursery-size=16m'],
+  ['html', true, false, 'soft-heap-limit=512m'],
+  ['ifc', true, true, 'soft-heap-limit=512m,nursery-size=32m'],
+]) {
+  test(`Revit ${format} with relaxed collector ${relaxedGc} and scratch storage ${withScratch} uses ${parameters}`, async t => {
+    const configuration = [];
+    await run(t, 'model.rvt', format, MiB, undefined, undefined, {
+      relaxedGc,
+      scratchDirectory: withScratch ? {} : undefined,
+      onEnvironmentVariable: (name, value) => configuration.push([name, value]),
+    });
+    assert.deepEqual(configuration[0], ['MONO_GC_PARAMS', parameters]);
+  });
+}
+
+test('a Revit scene export with a small element table stays on the relaxed collector', async t => {
+  let imports;
+  const result = await run(t, 'model.rvt', 'html', MiB, undefined, undefined, {
+    relaxedGc: true,
+    scratchDirectory: {},
+    onImports(value) { imports = value; },
+    onRun: () => imports.reportElementTable(152_655),
+  });
+  assert.ok(Array.isArray(result));
+});
+
+for (const failure of ['throws', 'returns']) {
+  test(`a Revit scene export with a large element table asks the caller for the strict collector when the kernel ${failure}`, async t => {
+    let imports;
+    const result = await run(t, 'model.rvt', 'html', MiB, undefined,
+      failure === 'returns' ? { exitCode: 1, output: '', diagnostics: '', error: 'stopped' } : undefined, {
+        relaxedGc: true,
+        scratchDirectory: {},
+        expectFailure: true,
+        onImports(value) { imports = value; },
+        onRun() {
+          try { imports.reportElementTable(442_744); }
+          catch (error) { if (failure === 'throws') throw error; }
+        },
+      });
+    assert.deepEqual(result, { restartStrict: true });
+  });
+}
+
+test('the strict collector ignores the element table', async t => {
+  let imports;
+  const result = await run(t, 'model.rvt', 'html', MiB, undefined, undefined, {
+    relaxedGc: false,
+    scratchDirectory: {},
+    onImports(value) { imports = value; },
+    onRun: () => imports.reportElementTable(10_000_000),
+  });
+  assert.ok(Array.isArray(result));
+});
+
+for (const [relaxedGc, expected] of [
+  [true, { restartStrict: true }],
+  [false, { error: 'Arg_OutOfMemoryException', localized: undefined, diagnostics: '' }],
+]) {
+  test(`a Revit scene export that runs out of memory with relaxed collector ${relaxedGc}`, async t => {
+    const result = await run(t, 'model.rvt', 'html', MiB, undefined,
+      { exitCode: 1, output: '', diagnostics: '', error: 'Arg_OutOfMemoryException' }, {
+        relaxedGc,
+        scratchDirectory: {},
+      });
+    assert.deepEqual(result, expected);
+  });
+}
 test('shows the kernel error when the CLI prints a report path afterward', async t => {
   const error = 'error: The target schema is missing a required class.';
   const diagnostics = `${error}\nReport written to /result/downgrade.json\n`;

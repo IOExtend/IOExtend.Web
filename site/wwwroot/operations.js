@@ -3,7 +3,14 @@ import { targetReleases } from './revit-versions.js';
 import { formatNumber, hasTranslation, localize, message, t } from './i18n.js';
 import { createScratch, disposeScratch } from './scratch-directory.js';
 
-export const sourceGeometryWorkers = new URLSearchParams(location.search).get('geometryWorkers') === '4' ? 4 : 0;
+// Workers decode the geometry of a Revit model beside the reader: eight on a device with 16 or more cores, four with 8 or
+// more, in both cases with the memory for them (Chromium reports the memory). Eight beat four on the large models measured.
+// ?geometryWorkers=4 or =8 asks for that many anywhere, ?geometryWorkers=0 refuses them.
+const workersAsked = new URLSearchParams(location.search).get('geometryWorkers');
+const roomy = navigator.deviceMemory >= 8;
+export const sourceGeometryWorkers = workersAsked === '4' || workersAsked === '8' ? Number(workersAsked)
+  : workersAsked === null && roomy && navigator.hardwareConcurrency >= 16 ? 8
+  : workersAsked === null && roomy && navigator.hardwareConcurrency >= 8 ? 4 : 0;
 
 const byId = id => document.getElementById(id);
 const app = byId('app');
@@ -383,12 +390,24 @@ async function start(event) {
     try {
       scratch = await createScratch('ioextend-operation', job.signal);
       if (group.length > 1 && !scratch) return false;
-      const result = await runWorker(job, {
-        file: modelFile, format: format.id, target: state.target, scratchDirectory: scratch?.directory,
+      const request = {
+        file: modelFile, format: format.id, target: state.target,
         sceneFormats: group.length > 1 ? group.map(item => item.id) : undefined,
         targetProfile: job.mode === 'downgrade' ? targetProfile.files[0] : undefined,
         allowLoss: job.mode === 'downgrade' && allowDowngradeOmissions.checked,
-      }, reportProgress);
+      };
+      let result = await runWorker(job, { ...request, scratchDirectory: scratch?.directory, relaxedGc: job.mode === 'export' }, reportProgress);
+      if (result.restartStrict) {
+        // The collector ran with relaxed parameters and the model is too large for them: run it again, strictly.
+        job.signal.throwIfAborted();
+        reportProgress({ phase: 'prepare' });
+        const released = scratch;
+        scratch = undefined;
+        await disposeScratch(released);
+        scratch = await createScratch('ioextend-operation', job.signal);
+        if (group.length > 1 && !scratch) return false;
+        result = await runWorker(job, { ...request, scratchDirectory: scratch?.directory }, reportProgress);
+      }
       job.signal.throwIfAborted();
       if (result.separate) return false;
       const results = result.results ?? [result];

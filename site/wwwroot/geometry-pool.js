@@ -1,4 +1,5 @@
-const inputLimit = 1024 * 1024;
+const nameInputLimit = 1024 * 1024;
+const inputLimit = 8 * 1024 * 1024;
 const outputLimit = 16 * 1024 * 1024 + 16;
 const timeout = 30_000;
 
@@ -112,7 +113,7 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
     configure: (schema, includeDetailLevels) => configure({ schema, includeDetailLevels }),
     configureNames: (nameIds, namesAndCaptionsOnly) => configure({ nameIds, namesAndCaptionsOnly }),
     submit(bytes, scanNames = false) {
-      if (scanNames && bytes.length > inputLimit) return -1;
+      if (scanNames && bytes.length > nameInputLimit) return -1;
       if (stopped) return -1;
       const ticket = slots.findIndex(({ state }) => Atomics.load(state, 0) === 0);
       if (ticket < 0 || bytes.length > inputLimit) {

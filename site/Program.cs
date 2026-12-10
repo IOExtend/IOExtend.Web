@@ -202,7 +202,12 @@ internal static partial class Program
         // Stage ranges approximate overall work. Only the counters within a stage are measured.
         switch (update.Phase)
         {
-            case "metadata": ReportProgress(8, "view.metadata"); break;
+            case "metadata":
+                ReportProgress(8, "view.metadata");
+#if POOLED_BROWSER_GC
+                if (update.Elements is int elements) ReportElementTable(elements);
+#endif
+                break;
             case "partitions":
                 ReportProgress(Within(10, 19, update), "view.partitions", update.Completed, update.Total);
                 break;
@@ -279,6 +284,10 @@ internal static partial class Program
 #if POOLED_BROWSER_GC
     [JSImport("updateGcProfile", "viewer")]
     private static partial void UpdateGcProfile(string phase, [JSMarshalAs<JSType.Number>] long total);
+
+    // The host may end the read here, by throwing, when the element table says the model is too large for its memory plan.
+    [JSImport("reportElementTable", "viewer")]
+    private static partial void ReportElementTable(int elements);
 #endif
 
     private static double ToMiB(long bytes) => bytes / (1024d * 1024d);

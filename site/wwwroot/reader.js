@@ -1,6 +1,7 @@
 import './reader-host.js';
 import { dotnet } from './_framework/dotnet.js';
 import * as profile from './reader-profile.js';
+import { relaxedGcElementLimit, relaxedGcParams } from './relaxed-gc.js';
 import { bufferScratchFile, cacheSceneScratch } from './reader-scratch.js';
 import { viewerTheme } from './viewer-theme.js';
 
@@ -64,6 +65,7 @@ self.onmessage = async ({ data }) => {
   let geometry;
   let partitionInflater;
   let exhaustedMemory = false;
+  let restartStrict = false;
   let exhaustedStorage = false;
   let trapped = false;
   let loadingRuntime = false;
@@ -83,10 +85,12 @@ self.onmessage = async ({ data }) => {
   };
 
   let result;
+  let relaxed = false;
   try {
     const isRvt = /\.rvt$/i.test(file.name);
     if (parallel && isRvt && crossOriginIsolated) decoders = parallel.createDecoders(dotnet);
     const revit = /\.(?:rvt|rfa)$/i.test(file.name);
+    relaxed = data.relaxedGc === true && isRvt && pooledGc && !threaded;
     if (scratchDirectory && globalThis.FileSystemFileHandle?.prototype.createSyncAccessHandle) {
       try {
         const budget = revit && pooledGc ? { available: scratchCacheBytes } : null;
@@ -123,7 +127,7 @@ self.onmessage = async ({ data }) => {
     }
     // Mono's WebAssembly heap cannot shrink. Collect temporary RVT decode data before growing it.
     const runtime = revit
-      ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', rvtGcParams)
+      ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', relaxed ? relaxedGcParams : rvtGcParams)
       : dotnet;
     if (revit && scratch.length === 2) runtime.withEnvironmentVariable('RVTIO_COMPACT_FACE_ARCHIVE', '1');
     if (isRvt && scratch.length === 2 && crossOriginIsolated && !threaded && !decoders &&
@@ -139,7 +143,7 @@ self.onmessage = async ({ data }) => {
       }
     }
     if (isRvt && scratch.length === 2 && crossOriginIsolated && !threaded && !decoders &&
-        profile.parallelSourceGeometry === true && sourceGeometryWorkers === 4) {
+        profile.parallelSourceGeometry === true && sourceGeometryWorkers > 0) {
       const capacity = Math.min(sourceGeometryWorkers, (navigator.hardwareConcurrency || 1) - 1);
       if (capacity > 0) {
         try {
@@ -183,6 +187,12 @@ self.onmessage = async ({ data }) => {
       ...(partitionInflater && { inflatePartitionMembers: partitionInflater.inflate }),
       updateGcProfile(phase, total) {
         if (phase === 'build-model' && total > 0) setSgenPool(1);
+      },
+      reportElementTable(elements) {
+        console.debug('IOExtend gc profile', JSON.stringify({ relaxed, elements, limit: relaxedGcElementLimit }));
+        if (!relaxed || elements <= relaxedGcElementLimit) return;
+        restartStrict = true;
+        throw new Error('view.heavyModel');
       },
       scratchTransfer: transfer.bind(null, 0),
       triangleTransfer: transfer.bind(null, 1),
@@ -288,6 +298,10 @@ self.onmessage = async ({ data }) => {
     else if (localizedErrors.has(detail))
       result = { localized: { key: detail } };
     else result = detail ? { error: detail } : { localized: { key: 'processFailed' } };
+    if (relaxed && !exhaustedStorage && (restartStrict || outOfMemory)) {
+      console.debug('IOExtend gc profile', JSON.stringify({ restart: restartStrict ? 'heavy' : 'memory' }));
+      result = { restartStrict: true, ...result };
+    }
     if (threaded && !exhaustedStorage)
       result.retryable = loadingRuntime || outOfMemory || trapped || error?.parallelFailure === true ||
         error instanceof WebAssembly.RuntimeError || runtimeTrap.test(detail ?? '');
