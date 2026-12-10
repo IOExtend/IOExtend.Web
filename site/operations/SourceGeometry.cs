@@ -63,12 +63,16 @@ internal static partial class Program
     internal static byte[] ScanSourceNames(byte[] input) =>
         (nameWorker ?? throw new InvalidOperationException("The name worker has no element index.")).Scan(input);
 
+    // The pool takes finished replies out of its slots and holds packets that wait for a worker, so a consumer can have
+    // this many packets outstanding for each worker.
+    private const int QueueDepth = 3;
+
     private sealed class GeometryQueue(int capacity) : BrowserSourceGeometry.IQueue
     {
         private const int MaxReplyLength = 16 * 1024 * 1024 + 16;
         private byte[] reply = [];
 
-        public int Capacity { get; } = capacity;
+        public int Capacity { get; } = capacity * QueueDepth;
         public int Submit(Span<byte> packet) => SubmitGeometryPacket(packet);
         public byte[] Collect(int ticket) => CollectGeometryPacket(ticket);
 
@@ -86,7 +90,7 @@ internal static partial class Program
 
     private sealed class NameQueue(int capacity) : BrowserNameScan.IQueue
     {
-        public int Capacity { get; } = capacity;
+        public int Capacity { get; } = capacity * QueueDepth;
 
         public unsafe int Submit(ReadOnlySpan<byte> chunk)
         {

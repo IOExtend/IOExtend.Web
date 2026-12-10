@@ -15,6 +15,10 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
   let failures = 0;
   let waitMs = 0;
   let workerWasmBytes = [];
+  let nextTicket = 0;
+  let maxWaiting = 0;
+  const jobs = new Map();
+  const waiting = [];
 
   function stop() {
     if (stopped) return;
@@ -22,6 +26,8 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
     workerWasmBytes = slots.map(({ state }) => Atomics.load(state, 2) >>> 0);
     for (const { worker } of slots) worker.terminate();
     slots.length = 0;
+    jobs.clear();
+    waiting.length = 0;
   }
 
   try {
@@ -85,28 +91,86 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
     return true;
   }
 
-  function waitForReply(ticket, minimum) {
-    if (stopped) return 0;
-    const slot = slots[ticket];
-    if (!slot) {
-      fail();
-      return 0;
-    }
-    const { state, output } = slot;
-    const started = performance.now();
-    Atomics.wait(state, 0, 1, timeout);
-    waitMs += performance.now() - started;
-    const size = Atomics.load(state, 1);
-    if (Atomics.load(state, 0) !== 2 || size < minimum || size > output.length) {
-      fail();
-      return 0;
-    }
-    return size;
+  // Replies are taken out of the worker slots as soon as they are complete, and packets that find no free slot wait in
+  // the pool, so a slow reply at the head of the consumer's queue does not keep the other workers idle. Tickets are
+  // numbers of jobs, not of slots. The pool advances whenever the consumer calls into it.
+  function freeSlot() {
+    return slots.find(slot => !slot.job && Atomics.load(slot.state, 0) === 0);
   }
 
-  function releaseReply(state) {
-    Atomics.store(state, 0, 0);
-    completed++;
+  function start(slot, job, bytes) {
+    const direct = typeof bytes.copyTo === 'function';
+    const size = bytes.length;
+    try {
+      if (direct) bytes.copyTo(slot.input);
+      else slot.input.set(bytes);
+      Atomics.store(slot.state, 1, size);
+      slot.job = job;
+      job.slot = slot;
+      Atomics.store(slot.state, 0, 1);
+      slot.worker.postMessage({ decode: true, scanNames: job.scanNames });
+    } catch {
+      fail();
+      return false;
+    }
+    if (direct) directInputBytes += size;
+    return true;
+  }
+
+  function reap() {
+    for (const slot of slots) {
+      const job = slot.job;
+      if (!job) continue;
+      const state = Atomics.load(slot.state, 0);
+      if (state === 2) {
+        const size = Atomics.load(slot.state, 1);
+        if (size > slot.output.length) {
+          fail();
+          return;
+        }
+        job.reply = slot.output.slice(0, size);
+        slot.job = undefined;
+        Atomics.store(slot.state, 0, 0);
+      } else if (state !== 1) {
+        fail();
+        return;
+      }
+    }
+  }
+
+  function dispatch() {
+    while (waiting.length) {
+      const slot = freeSlot();
+      if (!slot) return;
+      const job = waiting.shift();
+      if (!start(slot, job, job.bytes)) return;
+      job.bytes = undefined;
+    }
+  }
+
+  function waitFor(job) {
+    const started = performance.now();
+    for (;;) {
+      reap();
+      if (stopped) break;
+      dispatch();
+      if (stopped || job.reply) break;
+      const slot = job.slot && !job.reply ? job.slot : slots.find(item => item.job);
+      if (!slot || performance.now() - started > timeout) {
+        fail();
+        break;
+      }
+      Atomics.wait(slot.state, 0, 1, 2);
+    }
+    waitMs += performance.now() - started;
+    return !stopped && job.reply !== undefined;
+  }
+
+  function copyOf(bytes) {
+    if (typeof bytes.copyTo !== 'function') return bytes.slice();
+    const copy = new Uint8Array(bytes.length);
+    bytes.copyTo(copy);
+    return copy;
   }
 
   return {
@@ -115,61 +179,73 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
     submit(bytes, scanNames = false) {
       if (scanNames && bytes.length > nameInputLimit) return -1;
       if (stopped) return -1;
-      const ticket = slots.findIndex(({ state }) => Atomics.load(state, 0) === 0);
-      if (ticket < 0 || bytes.length > inputLimit) {
+      if (bytes.length > inputLimit) {
         fail();
         return -1;
       }
-      const { state, input, worker } = slots[ticket];
-      const direct = typeof bytes.copyTo === 'function';
-      const size = bytes.length;
-      try {
-        if (direct) bytes.copyTo(input);
-        else input.set(bytes);
-        Atomics.store(state, 1, size);
-        Atomics.store(state, 0, 1);
-        worker.postMessage({ decode: true, scanNames });
-      } catch {
-        fail();
-        return -1;
+      reap();
+      if (!stopped) dispatch();
+      if (stopped) return -1;
+      const job = { ticket: nextTicket++, scanNames };
+      const slot = waiting.length === 0 ? freeSlot() : undefined;
+      if (slot) {
+        if (!start(slot, job, bytes)) return -1;
+      } else {
+        job.bytes = copyOf(bytes);
+        waiting.push(job);
+        maxWaiting = Math.max(maxWaiting, waiting.length);
       }
+      jobs.set(job.ticket, job);
       submitted++;
-      if (direct) directInputBytes += size;
-      return ticket;
+      return job.ticket;
     },
     collect(ticket, minimum = 16) {
-      const size = waitForReply(ticket, minimum);
-      if (!size) return new Uint8Array(0);
-      const { state, output } = slots[ticket];
-      // The slot is reused as soon as this call returns.
-      const reply = output.slice(0, size);
-      releaseReply(state);
-      return reply;
+      const job = jobs.get(ticket);
+      if (stopped || !job) {
+        if (!stopped) fail();
+        return new Uint8Array(0);
+      }
+      if (!waitFor(job) || job.reply.length < minimum) {
+        if (!stopped) fail();
+        return new Uint8Array(0);
+      }
+      jobs.delete(ticket);
+      completed++;
+      return job.reply;
     },
-    replyLength: ticket => waitForReply(ticket, 16),
+    replyLength(ticket) {
+      const job = jobs.get(ticket);
+      if (stopped || !job) {
+        if (!stopped) fail();
+        return 0;
+      }
+      if (!waitFor(job) || job.reply.length < 16) {
+        if (!stopped) fail();
+        return 0;
+      }
+      return job.reply.length;
+    },
     copyReply(ticket, destination) {
       if (stopped) return false;
-      const slot = slots[ticket];
-      const size = destination.length;
-      if (!slot || Atomics.load(slot.state, 0) !== 2 || Atomics.load(slot.state, 1) !== size ||
-          size < 16 || size > slot.output.length) {
+      const job = jobs.get(ticket);
+      if (!job?.reply || job.reply.length !== destination.length || job.reply.length < 16) {
         fail();
         return false;
       }
-      destination.set(slot.output.subarray(0, size));
-      releaseReply(slot.state);
+      destination.set(job.reply);
+      jobs.delete(ticket);
+      completed++;
       bufferedReplies++;
-      bufferedBytes += size;
+      bufferedBytes += job.reply.length;
       return true;
     },
     stats() {
       const workerBytes = stopped ? workerWasmBytes : slots.map(({ state }) => Atomics.load(state, 2) >>> 0);
-      return { capacity, submitted, directInputBytes, completed, failures, waitMs, bufferedReplies, bufferedBytes, workerWasmBytes: workerBytes };
+      return { capacity, submitted, directInputBytes, completed, failures, waitMs, bufferedReplies, bufferedBytes, maxWaiting, workerWasmBytes: workerBytes };
     },
     stop,
   };
 }
-
 export function createGeometryBridge(builder, capacity, useReaderRuntime = false) {
   let binary;
   let pool;

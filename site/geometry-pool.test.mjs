@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createGeometryBridge, createGeometryPool } from './wwwroot/geometry-pool.js';
 
-function fakeWorkers(t, fail = false) {
+function fakeWorkers(t, fail = false, deferred = false) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
   const workers = [];
   Object.defineProperty(globalThis, 'Worker', { configurable: true, value: class {
@@ -19,6 +19,15 @@ function fakeWorkers(t, fail = false) {
         Atomics.store(this.slot.state, 0, 0);
       } else if (fail) {
         Atomics.store(this.slot.state, 0, -1);
+      } else if (deferred) {
+        // The packet stays with the worker until the test finishes it.
+        (this.decoded ??= []).push(this.slot.input[0]);
+        this.finish = () => {
+          this.slot.output[0] = this.slot.input[0];
+          Atomics.store(this.slot.state, 1, 16);
+          Atomics.store(this.slot.state, 2, 1234);
+          Atomics.store(this.slot.state, 0, 2);
+        };
       } else {
         this.slot.output[0] = this.slot.input[0];
         Atomics.store(this.slot.state, 1, data.scanNames ? 4 : 16);
@@ -47,15 +56,45 @@ test('geometry replies remain readable after the worker slot is reused', async t
   assert.equal(first, 0);
   assert.equal(second, 1);
   const reply = pool.collect(first);
-  assert.equal(pool.submit(Uint8Array.of(43)), first);
-  assert.equal(pool.collect(first)[0], 43);
+  const third = pool.submit(Uint8Array.of(43));
+  assert.equal(third, 2);
+  assert.equal(pool.collect(third)[0], 43);
   assert.equal(pool.collect(second)[0], 42);
   assert.equal(reply[0], 41);
   pool.stop();
-  assert.deepEqual(pool.stats().workerWasmBytes, [1234, 1234]);
+  assert.equal(pool.stats().workerWasmBytes[0], 1234);
   assert.ok(workers.every(worker => worker.terminated));
 });
 
+test('packets that find no free slot wait in the pool and a finished slot is reused before the head reply is ready', async t => {
+  const workers = fakeWorkers(t, false, true);
+  const pool = await createGeometryPool(2);
+  t.after(() => pool.stop());
+  assert.ok(pool.configure('{}', false));
+  const tickets = [41, 42, 43, 44, 45].map(value => pool.submit(Uint8Array.of(value)));
+  assert.deepEqual(tickets, [0, 1, 2, 3, 4]);
+  assert.equal(pool.stats().maxWaiting, 3);
+  assert.deepEqual(workers.map(worker => worker.decoded), [[41], [42]]);
+
+  // The second worker finishes first. Its reply is taken, and the next waiting packet starts on it while the first
+  // packet, the head of the consumer's queue, is still being decoded.
+  workers[1].finish();
+  assert.equal(pool.collect(tickets[1])[0], 42);
+  assert.deepEqual(workers.map(worker => worker.decoded), [[41], [42, 43]]);
+
+  workers[0].finish();
+  workers[1].finish();
+  assert.equal(pool.collect(tickets[0])[0], 41);
+  assert.equal(pool.collect(tickets[2])[0], 43);
+  workers[0].finish();
+  workers[1].finish();
+  assert.equal(pool.collect(tickets[3])[0], 44);
+  workers[0].finish();
+  workers[1].finish();
+  assert.equal(pool.collect(tickets[4])[0], 45);
+  assert.equal(pool.stats().completed, 5);
+  assert.equal(pool.stats().failures, 0);
+});
 test('a failed geometry worker returns an empty reply for local decoding', async t => {
   const workers = fakeWorkers(t, true);
   const pool = await createGeometryPool(2);
@@ -96,12 +135,14 @@ test('the geometry bridge copies the exact reply into a reusable destination bef
   await bridge.start({ EnableSourceGeometryQueue() {} });
   const imports = bridge.imports;
   const buffer = new Uint8Array(24).fill(255);
+  let expected = 0;
   for (const value of [41, 42]) {
     const ticket = imports.geometrySubmit(Uint8Array.of(value));
-    assert.equal(ticket, 0);
+    assert.equal(ticket, expected++);
     const length = imports.geometryReplyLength(ticket);
     assert.equal(length, 16);
-    assert.equal(Atomics.load(workers[0].slot.state, 0), 2);
+    // The reply is taken out of the slot as soon as it is complete.
+    assert.equal(Atomics.load(workers[0].slot.state, 0), 0);
     assert.ok(imports.geometryCopyReply(ticket, buffer.subarray(4, 4 + length)));
     assert.equal(Atomics.load(workers[0].slot.state, 0), 0);
     assert.equal(buffer[4], value);
