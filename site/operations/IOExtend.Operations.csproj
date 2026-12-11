@@ -64,6 +64,7 @@
     <ProjectReference Include="$(IOViewerSource)/src/IOViewer/IOViewer.csproj" Condition="'$(IOViewerSource)' != ''" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
     <Compile Include="../BrowserScratchStream.cs" Condition="'$(RvtIOPartitionScratch)' != 'false'" />
+    <Compile Include="../ScratchPageStream.cs" Condition="'$(RvtIOPartitionScratch)' != 'false'" />
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="compat/**/*.cs;profile-tool/**/*.cs" />

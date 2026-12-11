@@ -289,8 +289,8 @@ internal static partial class Runner
                 {
                     var run = cli?.GetMethod("RunIfcWithScratch", BindingFlags.Static | BindingFlags.NonPublic)
                         ?? throw new InvalidOperationException("Не найден обработчик экспорта IFC с временным хранилищем.");
-                    using var archive = directScratch ? (Stream)new BrowserScratchStream(triangles: true) : OpenScratch("/scratch/export");
-                    Func<Stream> partitions = directScratch ? () => new BrowserScratchStream() : () => OpenScratch("/scratch/partitions");
+                    using var archive = directScratch ? OpenDirectScratch(triangles: true) : OpenScratch("/scratch/export");
+                    Func<Stream> partitions = directScratch ? () => OpenDirectScratch(triangles: false) : () => OpenScratch("/scratch/partitions");
                     exitCode = (int)run.Invoke(null, [args, partitions, archive, progress])!;
                 }
             }
@@ -322,6 +322,14 @@ internal static partial class Runner
 
 #if MODEL_EXPORT && RVT_PARTITION_SCRATCH
     private static FileStream OpenScratch(string path) => new(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 64 * 1024);
+
+    // The kernel makes millions of small reads and writes to its scratch, and each call to BrowserScratchStream crosses
+    // into JS. The page cache of the viewer's reader turns them into page transfers (see ScratchPageStream).
+    private const int DirectScratchPageBytes = 64 * 1024;
+    private const int DirectScratchPages = 64;
+
+    private static Stream OpenDirectScratch(bool triangles) =>
+        new ScratchPageStream(new BrowserScratchStream(triangles), DirectScratchPageBytes, DirectScratchPages);
 #endif
 
     private static string Failure(Exception error, string output, string diagnostics) =>
@@ -389,9 +397,9 @@ internal static partial class Runner
         if (directScratch)
         {
             options.ModelKey = Path.GetFileName(input);
-            options.CreatePartitionScratch = () => new BrowserScratchStream();
+            options.CreatePartitionScratch = () => OpenDirectScratch(triangles: false);
             using var source = File.OpenRead(input);
-            using var archive = new BrowserScratchStream(triangles: true);
+            using var archive = OpenDirectScratch(triangles: true);
             var scene = RvtSceneReader.ReadStream(source, options, archive);
             string response = WriteSceneResults(scene.Document, scene.Diagnostics, args, batch);
             ReportTiming("OPFS scene export");
