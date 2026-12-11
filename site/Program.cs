@@ -70,8 +70,7 @@ internal static partial class Program
         string extension = Path.GetExtension(name).ToLowerInvariant();
         bool revit = extension is ".rvt" or ".rfa";
         using var stream = new BrowserFileStream(length);
-        using var triangleScratch = revit && useScratch
-            ? new BufferedStream(new BrowserScratchStream(triangles: true), 64 * 1024) : null;
+        using var triangleScratch = revit && useScratch ? OpenReaderScratch(triangles: true) : null;
         var (scene, diagnostics) = extension switch
         {
             ".rvt" or ".rfa" => ReadRvt(stream, name, triangleScratch, earlyPreview),
@@ -134,6 +133,16 @@ internal static partial class Program
     }
 #endif
 
+    // The reader appends to its scratch, extends reserved slots of many records in turn and reads back at random, and
+    // every call to the scratch stream crosses into JS. A 64 KiB BufferedStream reads its whole buffer for each small
+    // read it misses and writes out what it holds whenever the reader moves elsewhere; a few cached pages keep both
+    // the calls and the bytes moved far lower (see ScratchPageStream).
+    private const int ReaderScratchPageBytes = 64 * 1024;
+    private const int ReaderScratchPages = 64;
+
+    private static Stream OpenReaderScratch(bool triangles) =>
+        new ScratchPageStream(new BrowserScratchStream(triangles), ReaderScratchPageBytes, ReaderScratchPages);
+
     private static (SceneDocument, IReadOnlyList<SceneDiagnostic>) ReadRvt(Stream stream, string name, Stream? triangleScratch,
         bool earlyPreview)
     {
@@ -159,7 +168,7 @@ internal static partial class Program
                 }
                 ReportRvtMeshProgress(update);
             }),
-            CreatePartitionScratch = triangleScratch == null ? null : () => new BufferedStream(new BrowserScratchStream(), 64 * 1024),
+            CreatePartitionScratch = triangleScratch == null ? null : () => OpenReaderScratch(triangles: false),
 #endif
         };
 #if RVT_PARTITION_SCRATCH
