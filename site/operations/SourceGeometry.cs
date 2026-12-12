@@ -11,6 +11,7 @@ internal static partial class Program
 #endif
 {
     private const string WallGeometryMode = "";
+    private const string ParameterMode = "parameters";
     private static Func<byte[], byte[]>? decodeGeometry;
     private static BrowserNameScan.Worker? nameWorker;
 
@@ -24,6 +25,8 @@ internal static partial class Program
                 ? new GeometryQueue(capacity) : null;
         BrowserPendingGeometry.QueueFactory = () =>
             ConfigureGeometryQueue(null, false) ? new GeometryQueue(capacity) : null;
+        RvtFileReader.BrowserParameterQueueFactory = () =>
+            ConfigureGeometryQueue(ParameterMode, false) ? new GeometryQueue(capacity, keepPool: true) : null;
         RvtFileReader.BrowserWallGeometryQueueFactory = () =>
             ConfigureGeometryQueue(WallGeometryMode, false) ? new GeometryQueue(capacity) : null;
     }
@@ -33,6 +36,7 @@ internal static partial class Program
         decodeGeometry = schema switch
         {
             null => BrowserPendingGeometry.DecodeWorkerBatch,
+            ParameterMode => RvtFileReader.DecodeBrowserParameterBatch,
             WallGeometryMode => RvtFileReader.DecodeBrowserWallGeometryPacket,
             _ => new BrowserSourceGeometry.Worker(TfSchemaReader.ReadJson(schema), includeDetailLevels).Decode,
         };
@@ -67,7 +71,7 @@ internal static partial class Program
     // this many packets outstanding for each worker.
     private const int QueueDepth = 3;
 
-    private sealed class GeometryQueue(int capacity) : BrowserSourceGeometry.IQueue
+    private sealed class GeometryQueue(int capacity, bool keepPool = false) : BrowserSourceGeometry.IQueue
     {
         private const int MaxReplyLength = 16 * 1024 * 1024 + 16;
         private byte[] reply = [];
@@ -85,7 +89,11 @@ internal static partial class Program
             return CopyGeometryReply(ticket, reply.AsSpan(0, length)) ? reply.AsMemory(0, length) : default;
         }
 
-        public void Dispose() => StopGeometryQueue();
+        public void Dispose()
+        {
+            // Parameter batches finish before the same workers recover geometry.
+            if (!keepPool) StopGeometryQueue();
+        }
     }
 
     private sealed class NameQueue(int capacity) : BrowserNameScan.IQueue
