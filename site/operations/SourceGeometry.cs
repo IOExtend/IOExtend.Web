@@ -79,6 +79,7 @@ internal static partial class Program
         public int Capacity { get; } = capacity * QueueDepth;
         public int Submit(Span<byte> packet) => SubmitGeometryPacket(packet);
         public byte[] Collect(int ticket) => CollectGeometryPacket(ticket);
+        public bool IsPending(int ticket) => GeometryPending(ticket);
 
         public ReadOnlyMemory<byte> CollectBuffered(int ticket)
         {
@@ -118,6 +119,9 @@ internal static partial class Program
 
     [JSImport("geometryCollect", "operation")]
     private static partial byte[] CollectGeometryPacket(int ticket);
+
+    [JSImport("geometryPending", "operation")]
+    private static partial bool GeometryPending(int ticket);
 
     [JSImport("geometryReplyLength", "operation")]
     private static partial int GetGeometryReplyLength(int ticket);

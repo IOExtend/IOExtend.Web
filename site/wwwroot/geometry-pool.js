@@ -213,6 +213,15 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
       completed++;
       return job.reply;
     },
+    pending(ticket) {
+      const job = jobs.get(ticket);
+      if (stopped || !job || job.reply) return false;
+      // Keep the other slots busy while the coordinator works on a record chunk.
+      // Collection still owns the reply and handles any worker failure.
+      reap();
+      if (!stopped) dispatch();
+      return !stopped && !job.reply;
+    },
     replyLength(ticket) {
       const job = jobs.get(ticket);
       if (stopped || !job) {
@@ -285,6 +294,7 @@ export function createGeometryBridge(builder, capacity, useReaderRuntime = false
       geometryConfigure: (schema, includeDetailLevels) => pool?.configure(schema, includeDetailLevels) ?? false,
       geometrySubmit: bytes => pool?.submit(bytes) ?? -1,
       geometryCollect: ticket => pool?.collect(ticket) ?? new Uint8Array(0),
+      geometryPending: ticket => pool?.pending(ticket) ?? false,
       geometryReplyLength: ticket => pool?.replyLength(ticket) ?? 0,
       geometryCopyReply: (ticket, destination) => pool?.copyReply(ticket, destination) ?? false,
       geometryStop() {

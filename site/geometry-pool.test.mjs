@@ -95,12 +95,35 @@ test('packets that find no free slot wait in the pool and a finished slot is reu
   assert.equal(pool.stats().completed, 5);
   assert.equal(pool.stats().failures, 0);
 });
+test('polling a slow ticket keeps the other slots running and preserves their replies', async t => {
+  const workers = fakeWorkers(t, false, true);
+  const bridge = createGeometryBridge({ withResourceLoader() {} }, 2, true);
+  t.after(bridge.close);
+  await bridge.start({ EnableSourceGeometryQueue() {} });
+  const api = bridge.imports;
+  assert.ok(api.geometryConfigure('{}', false));
+  const [first, second, third] = [7, 8, 9].map(value => api.geometrySubmit(Uint8Array.of(value)));
+  workers[1].finish();
+  assert.equal(api.geometryPending(first), true);
+  assert.deepEqual(workers[1].decoded, [8, 9]);
+  assert.equal(api.geometryPending(second), false);
+  workers[1].finish();
+  workers[0].finish();
+  assert.equal(api.geometryPending(first), false);
+  assert.equal(api.geometryPending(first), false);
+  assert.deepEqual([first, second, third].map(ticket => api.geometryCollect(ticket)[0]), [7, 8, 9]);
+  bridge.close();
+  assert.equal(api.geometryPending(first), false);
+});
+
 test('a failed geometry worker returns an empty reply for local decoding', async t => {
   const workers = fakeWorkers(t, true);
   const pool = await createGeometryPool(2);
   t.after(() => pool.stop());
   assert.ok(pool.configure('{}', false));
-  assert.equal(pool.collect(pool.submit(Uint8Array.of(41))).length, 0);
+  const ticket = pool.submit(Uint8Array.of(41));
+  assert.equal(pool.pending(ticket), false);
+  assert.equal(pool.collect(ticket).length, 0);
   assert.equal(pool.submit(Uint8Array.of(42)), -1);
   assert.equal(pool.stats().failures, 1);
   assert.ok(workers.every(worker => worker.terminated));
