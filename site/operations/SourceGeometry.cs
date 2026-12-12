@@ -1,6 +1,5 @@
 #if RVT_PARTITION_SCRATCH
 using System.Runtime.InteropServices.JavaScript;
-using System.Runtime.InteropServices;
 using RvtIO;
 using RvtIO.Parsing;
 
@@ -50,17 +49,16 @@ internal static partial class Program
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(capacity, 8);
-        BrowserNameScan.QueueFactory = (ids, namesAndCaptionsOnly) =>
-            ConfigureNameQueue(MemoryMarshal.AsBytes(ids.ToArray().AsSpan()).ToArray(), namesAndCaptionsOnly)
+        BrowserNameScan.IndexedQueueFactory = (ids, namesAndCaptionsOnly) =>
+            ConfigureNameQueue(ids, namesAndCaptionsOnly)
                 ? new NameQueue(capacity) : null;
     }
 
     [JSExport]
     internal static void ConfigureSourceNameWorker(byte[] ids, bool namesAndCaptionsOnly)
     {
-        if (ids.Length % sizeof(uint) != 0) throw new InvalidDataException("Truncated Revit name scan index.");
         decodeGeometry = null;
-        nameWorker = new(MemoryMarshal.Cast<byte, uint>(ids.AsSpan()).ToArray().ToHashSet(), namesAndCaptionsOnly);
+        nameWorker = BrowserNameScan.Worker.FromIndex(ids, namesAndCaptionsOnly);
     }
 
     [JSExport]
