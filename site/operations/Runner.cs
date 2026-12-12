@@ -217,6 +217,13 @@ internal static partial class Runner
 
 #if MODEL_EXPORT && RVT_PARTITION_SCRATCH
     [JSExport]
+    internal static void EnableBrowserPartitionInflate() =>
+        RvtFileReader.BrowserInflatePartitionMembers = InflatePartitionMembers;
+
+    [JSImport("inflatePartitionMembers", "operation")]
+    private static partial byte[] InflatePartitionMembers(byte[] input);
+
+    [JSExport]
     internal static string RunIfcFromSource(string arguments) =>
         Run("RvtIO.Cli", arguments, ifcScratch: false, directScratch: false, ifcFromSource: true);
 

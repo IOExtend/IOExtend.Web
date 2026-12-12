@@ -57,6 +57,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
   let gzip;
   let records;
   let geometry;
+  let partitionInflater;
   try {
     const downgrade = format === 'downgrade';
     const probe = format === 'revit-version';
@@ -91,6 +92,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       self.postMessage({ progress: { ...progress, bytesRead, bytesWritten } });
     }
     function stage(phase, completed = 0, total = 0) {
+      if (phase === 'class-schema') partitionInflater?.close();
       if (sceneSpecs && phase === 'encode' && total === sceneSpecs.length) {
         resultIndex = completed;
         completed = total = 0;
@@ -146,6 +148,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     }
     runtime.setModuleImports('operation', {
       reportProgress: stage,
+      inflatePartitionMembers(input) { return partitionInflater.inflate(input); },
       reportElementTable(elements) {
         if (!relaxed || elements <= relaxedGcElementLimit) return;
         heavyModel = true;
@@ -323,6 +326,19 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     const argumentsJson = JSON.stringify(args);
     let response;
     if (useExportScratch && localStorage) {
+      // Only the scratch reader can dispatch independent gzip members. If the pool is unavailable
+      // the kernel still decodes and validates each member itself.
+      const capacity = Math.min(4, (navigator.hardwareConcurrency || 1) - 1);
+      if (capacity > 0 && globalThis.crossOriginIsolated && extensionOf(file.name) === '.rvt' &&
+          typeof DecompressionStream === 'function' && typeof Runner.EnableBrowserPartitionInflate === 'function') {
+        try {
+          const { createPartitionInflater } = await import('./partition-inflate.js');
+          partitionInflater = createPartitionInflater(capacity);
+        } catch (error) {
+          console.warn('Could not load the Revit partition inflater.', error);
+        }
+        if (await partitionInflater?.ready) Runner.EnableBrowserPartitionInflate();
+      }
       runtime.Module._ioextend_set_sgen_pool?.(1);
       fs.mkdir('/scratch');
       try {
@@ -428,6 +444,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       ? { localized: { key: 'operationMemory' }, diagnostics: memoryError ?? message }
       : { error: error?.localized ? undefined : message, localized: error?.localized ?? (!message ? { key: 'processFailed' } : undefined) });
   } finally {
+    partitionInflater?.close();
     geometry?.close();
     records?.stop();
     gzip?.stop();

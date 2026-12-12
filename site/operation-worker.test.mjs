@@ -78,6 +78,9 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
     async getAssemblyExports() {
       return {
         Runner: {
+          EnableBrowserPartitionInflate: options.enableInflate,
+          RunRevitSceneWithDirectScratch: options.runWithScratch,
+          RunIfcWithScratch: options.runWithScratch,
           EnableSourceGeometryQueue: options.enableGeometry,
           EnableSourceNameQueue: options.enableNames,
           ReadRevitVersion(path) {
@@ -125,6 +128,63 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
   if (response.exitCode !== 0 || options.sceneFormats || options.expectFailure) return result;
   assert.ok(result?.file instanceof File, JSON.stringify(result));
   return slices;
+}
+
+for (const [format, ready, isolated, failRead] of [
+  ['html', true, true, false],
+  ['ifc', true, true, true],
+  ['obj', false, true, false],
+  ['glb', true, false, false],
+]) {
+  test(`partition workers for ${format} respect isolation, startup and cleanup`, async t => {
+    let started = 0, terminated = 0, enabled = false, ran = false, imports;
+    class PartitionWorker {
+      postMessage(message) {
+        assert.equal(message, 'ready-check');
+        started++;
+        this.onmessage({ data: { ready } });
+      }
+      terminate() { terminated++; }
+    }
+    class ScratchFile {
+      async createSyncAccessHandle() { return { close() {} }; }
+    }
+    for (const [name, value] of Object.entries({
+      crossOriginIsolated: isolated, Worker: PartitionWorker, FileSystemFileHandle: ScratchFile,
+    })) {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+      t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
+      Object.defineProperty(globalThis, name, { configurable: true, value });
+    }
+    t.mock.getter(globalThis, 'navigator', () => ({ hardwareConcurrency: 8 }));
+    const hook = registerHooks({
+      resolve(specifier, context, next) {
+        return next(specifier === './partition-inflate.js'
+          ? new URL('./parallel/partition-inflate.js', import.meta.url).href : specifier, context);
+      },
+    });
+    t.after(() => hook.deregister());
+
+    const result = await run(t, 'model.RVT', format, MiB, undefined, undefined, {
+      scratchDirectory: { getFileHandle: async () => new ScratchFile() },
+      getHeap: () => new Uint8Array(1),
+      onImports(value) { imports = value; },
+      enableInflate() { enabled = true; },
+      expectFailure: failRead,
+      runWithScratch() {
+        ran = true;
+        if (failRead) throw new Error('Read failed');
+        imports.reportProgress('class-schema');
+        assert.equal(terminated, started);
+        return JSON.stringify({ exitCode: 0, output: '', diagnostics: '' });
+      },
+    });
+    if (failRead) assert.equal(result.error, 'Read failed');
+    assert.ok(ran);
+    assert.equal(started, isolated ? 4 : 0);
+    assert.equal(enabled, ready && isolated);
+    assert.equal(terminated, started);
+  });
 }
 
 test('reads an IFC input across 2 GiB, reuses the last window and handles the file end', async t => {
