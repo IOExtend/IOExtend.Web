@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createInputReader } from './wwwroot/input-reader.js';
+
+const page = 64 * 1024;
+const MiB = 1024 * 1024;
+
+function input(size, largeWindow = true) {
+  const ranges = [];
+  const observed = [];
+  const file = { size, slice: (start, end) => ({ start, end }) };
+  const reader = {
+    readAsArrayBuffer({ start, end }) {
+      ranges.push([start, end]);
+      const bytes = new Uint8Array(end - start);
+      for (let i = 0; i < bytes.length; i++) bytes[i] = (start + i) % 251;
+      return bytes.buffer;
+    },
+  };
+  const read = createInputReader(file, reader, largeWindow, count => observed.push(count));
+  function check(position, count = 1) {
+    const bytes = new Uint8Array(count + 2).fill(255);
+    assert.equal(read(position, bytes, 1, count), true);
+    assert.equal(bytes[0], 255);
+    assert.equal(bytes.at(-1), 255);
+    for (let i = 0; i < count; i++) assert.equal(bytes[1 + i], (position + i) % 251);
+  }
+  return { check, read, ranges, observed };
+}
+
+test('reads distant sectors once and doubles consecutive windows without reading through a cached page', () => {
+  const { check, ranges, observed } = input(64 * MiB);
+  const start = 16 * MiB;
+  check(start + 5 * page);
+  check(start);
+  check(start + page - 1, 4);
+  check(start + 3 * page);
+  check(start + 5 * page - 2, 4);
+  assert.deepEqual(observed, [page, page, 2 * page, 2 * page]);
+  assert.deepEqual(ranges.at(-1), [start + 3 * page, start + 5 * page]);
+});
+
+test('keeps sparse ranges in the byte budget when scanning and evicts entire windows', () => {
+  const { check, observed } = input(64 * MiB);
+  check(0);
+  for (let i = 1; i <= 8; i++) check(i * 6 * MiB + 1);
+  for (let i = 1; i <= 8; i++) check(i * 6 * MiB + 2);
+  assert.deepEqual(observed, [4 * MiB, ...Array(8).fill(page)]);
+  for (let at = 0; at < 16 * MiB; at += page) check(32 * MiB + at);
+  assert.equal(Math.max(...observed), 4 * MiB);
+  const calls = observed.length;
+  check(5 * page);
+  assert.equal(observed.length, calls + 1);
+  assert.equal(observed.at(-1), page);
+});
+
+test('keeps the small window on sequential reads and stops exactly at EOF', () => {
+  const size = 3 * page + 2;
+  const { check, observed, read } = input(size, false);
+  check(page - 3, 2 * page + 5);
+  check(size, 0);
+  assert.equal(read(size, new Uint8Array(1), 0, 1), false);
+  assert.equal(read(-1, new Uint8Array(1), 0, 1), false);
+  assert.equal(read(0, new Uint8Array(1), 0, -1), false);
+  assert.equal(read(NaN, new Uint8Array(1), 0, 1), false);
+  assert.deepEqual(observed, [page, page, page, 2]);
+});
+
+test('rejects short reads without caching them or counting bytes that never arrived', () => {
+  const file = { size: 8, slice: (start, end) => ({ start, end }) };
+  let short = true;
+  const reader = { readAsArrayBuffer: () => new ArrayBuffer(short ? 7 : 8) };
+  const observed = [];
+  const read = createInputReader(file, reader, true, bytes => observed.push(bytes));
+  assert.equal(read(0, new Uint8Array(1), 0, 1), false);
+  short = false;
+  assert.equal(read(0, new Uint8Array(1), 0, 1), true);
+  assert.deepEqual(observed, [8]);
+});

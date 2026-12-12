@@ -195,14 +195,15 @@ test('reads an IFC input across 2 GiB, reuses the last window and handles the fi
     assert.deepEqual(read(size - 3, 8), Array.from({ length: 3 }, (_, i) => (size - 3 + i) % 251));
     assert.deepEqual(read(size, 8), []);
   });
-  assert.deepEqual(slices, [[boundary - 4 * MiB, boundary], [boundary, size]]);
+  assert.deepEqual(slices, [[boundary - 64 * 1024, boundary], [boundary, size]]);
 });
 
-test('Revit IFC with parameters keeps four 4 MiB windows and evicts the least recently used', async t => {
+test('Revit IFC evicts the least recently used window and reloads just one page after a seek', async t => {
   const slices = await run(t, 'model.rfa', 'ifc-parameters', 24 * MiB, read => {
     for (const start of [0, 4, 8, 12, 0, 16, 4]) read(start * MiB, 1);
   });
-  assert.deepEqual(slices, [0, 4, 8, 12, 16, 4].map(start => [start * MiB, (start + 4) * MiB]));
+  const sequential = [0, 4, 8, 12, 16].map(start => [start * MiB, (start + 4) * MiB]);
+  assert.deepEqual(slices, [...sequential, [4 * MiB, 4 * MiB + 64 * 1024]]);
 });
 
 test('Navisworks IFC keeps the smaller input window', async t => {

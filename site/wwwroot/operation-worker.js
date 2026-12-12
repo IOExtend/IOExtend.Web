@@ -1,3 +1,4 @@
+import { createInputReader } from './input-reader.js';
 import { exportFormats, extensionOf, isRevit } from './formats.js';
 import { targetReleases } from './revit-versions.js';
 import { createResultStorage, revitTemporaryPrefix } from './operation-result-storage.js';
@@ -10,7 +11,7 @@ function fail(key, values) {
   throw Object.assign(new Error(key), { localized: { key, values } });
 }
 
-function mountInput(fs, directory, file, onRead, windowSize) {
+function mountInput(fs, directory, file, onRead, largeWindow = false) {
   fs.mkdir(directory);
   const name = file.name.replace(/[\\/:\u0000-\u001f]/g, '_');
   const path = directory + '/' + name;
@@ -18,32 +19,12 @@ function mountInput(fs, directory, file, onRead, windowSize) {
   const { node } = fs.lookupPath(path);
   node.usedBytes = file.size;
   node.timestamp = file.lastModified;
-  const reader = new FileReaderSync();
-  const windowCount = (16 * 1024 * 1024) / windowSize;
-  const cache = new Map();
+  const read = createInputReader(file, new FileReaderSync(), largeWindow, onRead);
   node.stream_ops = { ...node.stream_ops,
     read(stream, buffer, offset, length, position) {
       const count = Math.min(length, Math.max(0, file.size - position));
-      let copied = 0;
-      while (copied < count) {
-        const start = position - position % windowSize;
-        let bytes = cache.get(start);
-        if (!bytes) {
-          if (cache.size === windowCount) cache.delete(cache.keys().next().value);
-          bytes = new Uint8Array(reader.readAsArrayBuffer(file.slice(start, start + windowSize)));
-          onRead?.(bytes.length);
-        } else {
-          cache.delete(start);
-        }
-        cache.set(start, bytes);
-        const inside = position - start;
-        const take = Math.min(count - copied, bytes.length - inside);
-        if (take <= 0) fail('sourceReadFailed');
-        buffer.set(bytes.subarray(inside, inside + take), offset + copied);
-        position += take;
-        copied += take;
-      }
-      return copied;
+      if (count && !read(position, buffer, offset, count)) fail('sourceReadFailed');
+      return count;
     },
   };
   return path;
@@ -212,7 +193,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       bytesRead += count;
       publish();
     }
-    const input = mountInput(fs, '/input', file, readInputBytes, (largeWindow ? 4096 : 64) * 1024);
+    const input = mountInput(fs, '/input', file, readInputBytes, largeWindow);
     const { Runner } = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
     if (geometry) {
       const getHeap = typeof runtime.localHeapViewU8 === 'function' ? () => runtime.localHeapViewU8() : undefined;
@@ -237,7 +218,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       if (targetProfile) {
         if (!targetProfile.size || extensionOf(targetProfile.name) !== '.rvt')
           fail('invalidTargetProfile', { year: target });
-        profile = mountInput(fs, '/target-profile', targetProfile, readInputBytes, 64 * 1024);
+        profile = mountInput(fs, '/target-profile', targetProfile, readInputBytes);
         let profileYear;
         try { profileYear = Runner.ReadRevitVersion(profile); }
         catch { fail('invalidTargetProfile', { year: target }); }

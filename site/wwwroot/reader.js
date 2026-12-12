@@ -2,6 +2,7 @@ import './reader-host.js';
 import { dotnet } from './_framework/dotnet.js';
 import * as profile from './reader-profile.js';
 import { relaxedGcElementLimit, relaxedGcParams } from './relaxed-gc.js';
+import { createInputReader } from './input-reader.js';
 import { bufferScratchFile, cacheSceneScratch } from './reader-scratch.js';
 import { viewerTheme } from './viewer-theme.js';
 
@@ -12,7 +13,6 @@ const memoryError = /garbage collector could not allocate|failed to allocate mem
 // Release versions of Mono can report the eglib allocation failure with its text stripped.
 const monoAllocatorError = /\[MONO\] [^\r\n]*\/eglib\/gmem\.c:\d+ <disabled>/;
 const runtimeTrap = /memory access out of bounds/;
-const inputCacheBytes = 16 * 1024 * 1024;
 const scratchCacheBytes = 512 * 1024 * 1024;
 const localizedErrors = new Set([
   'emptyFile', 'chooseRvtNwc', 'view.noGeometry', 'view.pageFailed',
@@ -110,15 +110,20 @@ self.onmessage = async ({ data }) => {
     let triangles = 0;
     let html;
     let failure;
-    const inputWindowSize = (revit ? 4096 : 64) * 1024;
-    const inputWindowCount = inputCacheBytes / inputWindowSize;
-    const inputWindows = new Map();
     let totalInputBytes = 0;
     let maxWindowBytes = 0;
     let lastLoggedPercent = -1;
     let checkingContainer = true;
     let nextContainerReport = 0;
     const fileReader = new FileReaderSync();
+    const readInput = createInputReader(file, fileReader, revit, length => {
+      totalInputBytes += length;
+      maxWindowBytes = Math.max(maxWindowBytes, length);
+      if (checkingContainer && performance.now() >= nextContainerReport) {
+        nextContainerReport = performance.now() + 500;
+        self.postMessage({ progress: { percent: 5, key: 'view.checkBytes', completed: totalInputBytes / (1024 * 1024) } });
+      }
+    });
     loadingRuntime = true;
     if (threaded) {
       dotnet.withEnvironmentVariable('DOTNET_PROCESSOR_COUNT', String(Math.min(4, navigator.hardwareConcurrency || 1)));
@@ -217,32 +222,8 @@ self.onmessage = async ({ data }) => {
         console.debug('IOExtend scene', JSON.stringify({ elements, instances, geometries, warnings, errors }));
       },
       readRange(offset, destination) {
-        let copied = 0;
-        while (copied < destination.length) {
-          const start = Math.floor(offset / inputWindowSize) * inputWindowSize;
-          let fileWindow = inputWindows.get(start);
-          if (fileWindow === undefined) {
-            const end = Math.min(start + inputWindowSize, file.size);
-            fileWindow = new Uint8Array(fileReader.readAsArrayBuffer(file.slice(start, end)));
-            if (fileWindow.length !== end - start) throw new Error('view.rangeRead');
-            if (inputWindows.size === inputWindowCount) inputWindows.delete(inputWindows.keys().next().value);
-            totalInputBytes += fileWindow.length;
-            maxWindowBytes = Math.max(maxWindowBytes, fileWindow.length);
-            if (checkingContainer && performance.now() >= nextContainerReport) {
-              nextContainerReport = performance.now() + 500;
-              self.postMessage({ progress: { percent: 5, key: 'view.checkBytes', completed: totalInputBytes / (1024 * 1024) } });
-            }
-          } else {
-            inputWindows.delete(start);
-          }
-          inputWindows.set(start, fileWindow);
-          const inside = offset - start;
-          const length = Math.min(destination.length - copied, fileWindow.length - inside);
-          if (length <= 0) throw new Error('view.outOfRange');
-          destination.set(fileWindow.subarray(inside, inside + length), copied);
-          copied += length;
-          offset += length;
-        }
+        if (offset < 0 || destination.length > file.size - offset) throw new Error('view.outOfRange');
+        if (!readInput(offset, destination, 0, destination.length)) throw new Error('view.rangeRead');
       },
       reportProgress(percent, key, completed, total) {
         if (key === 'phase.class-schema') partitionInflater?.close();
