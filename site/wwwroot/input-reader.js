@@ -1,10 +1,13 @@
-const pageBytes = 64 * 1024;
-const cacheBytes = 16 * 1024 * 1024;
+const regularCache = 16 * 1024 * 1024;
+const regularPage = 64 * 1024;
 
 // Compound streams can alternate between distant sectors. Keep random reads small,
 // then double the window on consecutive misses up to the sequential read limit.
-export function createInputReader(file, reader, largeWindow, onRead) {
-  const limit = largeWindow ? 4 * 1024 * 1024 : pageBytes;
+export function createInputReader(file, reader, largeWindow, onRead, containerBudget = 0) {
+  // The pooled viewer lends its scratch budget only for the initial compound-file walk.
+  let cacheBytes = largeWindow && file.size > regularCache ? Math.max(regularCache, containerBudget) : regularCache;
+  let pageBytes = cacheBytes > regularCache ? 512 * 1024 : regularPage;
+  const limit = largeWindow ? 4 * 1024 * 1024 : regularPage;
   const pages = new Map();
   const recent = new Set();
   let cached = 0;
@@ -39,7 +42,7 @@ export function createInputReader(file, reader, largeWindow, onRead) {
     return block;
   }
 
-  return function read(position, buffer, offset, count) {
+  function read(position, buffer, offset, count) {
     if (!Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(count) ||
         count < 0 || count > file.size - position) return false;
     while (count > 0) {
@@ -58,5 +61,18 @@ export function createInputReader(file, reader, largeWindow, onRead) {
       count -= take;
     }
     return true;
+  }
+
+  read.finishContainer = () => {
+    if (cacheBytes === regularCache) return;
+    pages.clear();
+    recent.clear();
+    last = undefined;
+    cached = 0;
+    next = 0;
+    windowBytes = limit;
+    cacheBytes = regularCache;
+    pageBytes = regularPage;
   };
+  return read;
 }

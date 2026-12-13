@@ -5,7 +5,7 @@ import { createInputReader } from './wwwroot/input-reader.js';
 const page = 64 * 1024;
 const MiB = 1024 * 1024;
 
-function input(size, largeWindow = true) {
+function input(size, largeWindow = true, containerBudget = 0) {
   const ranges = [];
   const observed = [];
   const file = { size, slice: (start, end) => ({ start, end }) };
@@ -17,7 +17,7 @@ function input(size, largeWindow = true) {
       return bytes.buffer;
     },
   };
-  const read = createInputReader(file, reader, largeWindow, count => observed.push(count));
+  const read = createInputReader(file, reader, largeWindow, count => observed.push(count), containerBudget);
   function check(position, count = 1) {
     const bytes = new Uint8Array(count + 2).fill(255);
     assert.equal(read(position, bytes, 1, count), true);
@@ -27,6 +27,38 @@ function input(size, largeWindow = true) {
   }
   return { check, read, ranges, observed };
 }
+
+test('borrows scratch space for the container walk and drops it before ordinary reads', () => {
+  const { check, read, observed } = input(64 * MiB, true, 24 * MiB);
+  const sector = 512 * 1024;
+  check(0);
+  for (let i = 5; i <= 42; i++) check(i * MiB + 1);
+  check(0);
+  assert.deepEqual(observed, [4 * MiB, ...Array(38).fill(sector)]);
+  // Revisiting the first block makes the sector at 5 MiB the next eviction.
+  for (let i = 43; i <= 45; i++) check(i * MiB);
+  const before = observed.length;
+  check(5 * MiB);
+  assert.equal(observed.length, before + 1);
+
+  read.finishContainer();
+  check(45 * MiB + page - 1, 4);
+  assert.deepEqual(observed.slice(-2), [page, page * 2]);
+  read.finishContainer();
+  const after = observed.length;
+  check(45 * MiB);
+  assert.equal(observed.length, after);
+});
+
+test('small files and small-window readers retain their existing cache', () => {
+  for (const [size, large] of [[16 * MiB, true], [64 * MiB, false]]) {
+    const { check, read, observed } = input(size, large, 32 * MiB);
+    check(3 * page);
+    read.finishContainer();
+    check(3 * page);
+    assert.deepEqual(observed, [page]);
+  }
+});
 
 test('reads distant sectors once and doubles consecutive windows without reading through a cached page', () => {
   const { check, ranges, observed } = input(64 * MiB);
@@ -82,6 +114,20 @@ test('keeps offsets across the signed 32-bit boundary when a final page is short
   check(boundary - 1, 4);
   check(boundary + 2);
   assert.deepEqual(ranges, [[boundary - page, boundary], [boundary, boundary + 3]]);
+});
+
+test('respects the 2 GiB boundary on both sides of the cache switch', () => {
+  const boundary = 2 ** 31;
+  for (const tail of [0, 3]) {
+    const { check, read, ranges } = input(boundary + tail, true, 24 * MiB);
+    for (const width of [512 * 1024, page]) {
+      const start = tail ? boundary : boundary - width;
+      check(start - 1, 1 + (tail || width));
+      assert.deepEqual(ranges.slice(-2), [[start - width, start], [start, boundary + tail]]);
+      assert.equal(read(boundary + tail, new Uint8Array(1), 0, 1), false);
+      read.finishContainer();
+    }
+  }
 });
 
 test('rejects short reads without caching them or counting bytes that never arrived', () => {

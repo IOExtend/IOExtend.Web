@@ -123,7 +123,12 @@ self.onmessage = async ({ data }) => {
         nextContainerReport = performance.now() + 500;
         self.postMessage({ progress: { percent: 5, key: 'view.checkBytes', completed: totalInputBytes / (1024 * 1024) } });
       }
-    });
+    }, revit && pooledGc && scratch.length === 2 ? scratchCacheBytes : 0);
+    function finishContainer() {
+      if (!checkingContainer) return;
+      checkingContainer = false;
+      readInput.finishContainer();
+    }
     loadingRuntime = true;
     if (threaded) {
       dotnet.withEnvironmentVariable('DOTNET_PROCESSOR_COUNT', String(Math.min(4, navigator.hardwareConcurrency || 1)));
@@ -172,6 +177,7 @@ self.onmessage = async ({ data }) => {
       const bytes = localHeapViewU8().subarray(start, start + count);
       if (!handle || bytes.length !== count) throw new Error('view.scratchFailed');
       if (!writing) return handle.read(bytes, { at: offset });
+      if (checkingContainer) finishContainer();
       let written;
       try {
         written = handle.write(bytes, { at: offset });
@@ -228,7 +234,7 @@ self.onmessage = async ({ data }) => {
       reportProgress(percent, key, completed, total) {
         if (key === 'phase.class-schema') partitionInflater?.close();
         if (key === 'phase.element-properties') decoders?.retireIdleDecoders();
-        checkingContainer = false;
+        finishContainer();
         if (key === 'view.geometry') {
           console.debug('IOExtend geometry', JSON.stringify({ key, completed, total, wasmBytes: localHeapViewU8().byteLength }));
         }
