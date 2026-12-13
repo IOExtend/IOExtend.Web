@@ -308,9 +308,9 @@ for (const [format, withScratch, parameters] of [
 }
 
 for (const [format, relaxedGc, withScratch, parameters] of [
-  ['html', true, true, 'nursery-size=64m'],
-  ['glb', true, true, 'nursery-size=64m'],
-  ['obj', true, true, 'nursery-size=64m'],
+  ['html', true, true, 'soft-heap-limit=2048m,nursery-size=64m'],
+  ['glb', true, true, 'soft-heap-limit=2048m,nursery-size=64m'],
+  ['obj', true, true, 'soft-heap-limit=2048m,nursery-size=64m'],
   ['html', false, true, 'soft-heap-limit=512m,nursery-size=16m'],
   ['html', undefined, true, 'soft-heap-limit=512m,nursery-size=16m'],
   ['html', true, false, 'soft-heap-limit=512m'],
