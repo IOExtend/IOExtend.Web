@@ -66,6 +66,24 @@ test('keeps the small window on sequential reads and stops exactly at EOF', () =
   assert.deepEqual(observed, [page, page, page, 2]);
 });
 
+test('reads the last two pages of a 2 GiB input without wrapping or reading past EOF', () => {
+  const size = 2 ** 31;
+  const { check, read, ranges } = input(size);
+  check(size - page - 1, 2);
+  check(size - 1);
+  check(size, 0);
+  assert.equal(read(size - 1, new Uint8Array(2), 0, 2), false);
+  assert.deepEqual(ranges, [[size - 2 * page, size - page], [size - page, size]]);
+});
+
+test('keeps offsets across the signed 32-bit boundary when a final page is short', () => {
+  const boundary = 2 ** 31;
+  const { check, ranges } = input(boundary + 3);
+  check(boundary - 1, 4);
+  check(boundary + 2);
+  assert.deepEqual(ranges, [[boundary - page, boundary], [boundary, boundary + 3]]);
+});
+
 test('rejects short reads without caching them or counting bytes that never arrived', () => {
   const file = { size: 8, slice: (start, end) => ({ start, end }) };
   let short = true;
