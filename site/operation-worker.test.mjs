@@ -238,7 +238,14 @@ for (const format of ['html', 'glb', 'obj']) {
   });
 }
 
-test('Revit HTML export lends its current heap to the name workers', async t => {
+for (const format of ['html', 'ifc', 'ifc-parameters']) {
+  test(`Revit ${format} export lends its current heap to the name workers`, t => exerciseGeometryPool(t, format));
+}
+
+test('Revit IFC export continues locally if the geometry worker cannot start', t =>
+  exerciseGeometryPool(t, 'ifc', true));
+
+async function exerciseGeometryPool(t, format, failStartup = false) {
   const previousIsolation = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
   const previousWorker = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
   Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: true });
@@ -252,6 +259,7 @@ test('Revit HTML export lends its current heap to the name workers', async t => 
   Object.defineProperty(globalThis, 'Worker', { configurable: true, value: class {
     postMessage(message) {
       if (message.slot) {
+        if (failStartup) return this.onerror();
         this.slot = message.slot;
         this.onmessage({ data: { ready: true } });
       } else if (message.nameIds) {
@@ -269,14 +277,23 @@ test('Revit HTML export lends its current heap to the name workers', async t => 
   let heap = Uint8Array.of(0, 41);
   let imports;
   let capacity;
-  await run(t, 'model.rvt', 'html', MiB, undefined, undefined, {
+  let geometryCapacity;
+  const warnings = failStartup && t.mock.method(console, 'warn', () => {});
+  await run(t, 'model.rvt', format, MiB, undefined, undefined, {
     scratchDirectory: {},
     sourceGeometryWorkers: 4,
-    enableGeometry() {},
+    enableGeometry(count) { geometryCapacity = count; },
     enableNames(count) { capacity = count; },
     getHeap: () => heap,
     onImports(value) { imports = value; },
     onRun() {
+      if (failStartup) {
+        assert.equal(geometryCapacity, undefined);
+        assert.equal(capacity, undefined);
+        assert.match(warnings.mock.calls[0].arguments[0], /geometry worker pool/);
+        return;
+      }
+      assert.equal(geometryCapacity, 1);
       assert.equal(capacity, 1);
       heap = Uint8Array.of(0, 42);
       assert.ok(imports.nameConfigure(Uint8Array.of(1, 0, 0, 0), true));
@@ -285,7 +302,7 @@ test('Revit HTML export lends its current heap to the name workers', async t => 
       imports.nameStop();
     },
   });
-});
+}
 
 for (const [format, withScratch, parameters] of [
   ['html', true, 'soft-heap-limit=512m,nursery-size=16m'],

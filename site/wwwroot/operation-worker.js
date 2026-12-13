@@ -57,7 +57,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       if (sceneSpecs.some(item => item?.tool !== 'RevitScene')) fail('invalidOperation');
     }
     const recordWorkers = eligibleRecordWorkerCount(downgrade && useRecordWorkers, file.size);
-    const geometryWorkers = revitScene && scratchDirectory && globalThis.crossOriginIsolated &&
+    const geometryWorkers = (revitScene || revitIfc) && scratchDirectory && globalThis.crossOriginIsolated &&
       Number.isInteger(sourceGeometryWorkers) && sourceGeometryWorkers > 0
       ? Math.max(0, Math.min(sourceGeometryWorkers, 8, (navigator.hardwareConcurrency || 1) - 1))
       : 0;
