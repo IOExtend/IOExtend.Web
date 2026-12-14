@@ -33,6 +33,17 @@ python -m http.server 8976 --bind 127.0.0.1 --directory publish-web/wwwroot
 dotnet publish -c Release -o publish-web-aot -p:IOExtendAot=true -p:RvtIOProgressSource=/path/to/RvtIO -p:IOViewerSource=/path/to/IOViewer
 ```
 
+AOT-сборка берёт из `aot/rvtio-scene.aotprofile` список обобщённых методов, которые выполняет чтение RVT. Без него
+Mono не компилирует заранее часть обобщённых методов над типами-значениями, и они выполняются в интерпретаторе. Чтобы
+собрать сайт без профиля, передайте `-p:IOExtendAotProfile=false`. Профиль хранит только имена методов и типов, данных
+моделей в нём нет. Методы, которых нет в текущих исходниках, компилятор пропускает. Когда RvtIO заметно изменится,
+перезапишите профиль на своих моделях. Нужны .NET 11 SDK с `wasm-tools` и Node.js:
+
+```powershell
+dotnet publish ../tools/AotProfile -c Release -o ../artifacts/aot-profile -p:RvtIOSource=/path/to/RvtIO
+node ../tools/AotProfile/record.mjs ../artifacts/aot-profile/wwwroot aot/rvtio-scene.aotprofile model1.rvt model2.rvt
+```
+
 Профиль `-p:IOExtendPooledGc=true` включает экспериментальное групповое выделение блоков Mono SGen в
 однопоточной сборке .NET 11 WebAssembly. Пул включается при сборке записей RVT и остаётся активным при
 финализации. Для этого профиля добавьте флаг к команде AOT-сборки. Посетитель открывает её как обычную

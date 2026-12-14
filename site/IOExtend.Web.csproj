@@ -30,6 +30,12 @@
     <EmccMaximumHeapSize>4294901760</EmccMaximumHeapSize>
     <EmccExtraLDFlags>$(EmccExtraLDFlags) -sMALLOC=dlmalloc</EmccExtraLDFlags>
   </PropertyGroup>
+  <!-- Generic instances that the RVT reader runs (tools/AotProfile). Without them Mono's AOT
+       leaves these instances to the interpreter. The task's AotProfilePath would also add
+       profile-only, which leaves every method outside the profile to the interpreter. -->
+  <ItemGroup Condition="'$(RunAOTCompilation)' == 'true' and '$(IOExtendAotProfile)' != 'false'">
+    <MonoAOTCompilerDefaultAotArguments Include="profile=$(MSBuildProjectDirectory)/aot/rvtio-scene.aotprofile" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(IOExtendThreaded)' == 'true'">
     <WasmEnableThreads>true</WasmEnableThreads>
   </PropertyGroup>

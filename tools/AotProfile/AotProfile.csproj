@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <!-- Interpreter build with Mono's AOT profiler: records which methods, generic instances
+       included, the RVT reader runs. See record.mjs. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <WasmProfilers>aot;</WasmProfilers>
+    <WasmBuildNative>true</WasmBuildNative>
+    <EmccMaximumHeapSize>4294901760</EmccMaximumHeapSize>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RvtIOSource)/src/RvtIO.Scene/RvtIO.Scene.csproj" />
+  </ItemGroup>
+</Project>
