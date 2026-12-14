@@ -35,7 +35,7 @@ internal static partial class Program
         decodeGeometry = schema switch
         {
             null => BrowserPendingGeometry.DecodeWorkerBatch,
-            ParameterMode => RvtFileReader.DecodeBrowserParameterBatch,
+            ParameterMode => RvtFileReader.DecodeQueuedBrowserParameters,
             WallGeometryMode => RvtFileReader.DecodeBrowserWallGeometryPacket,
             _ => new BrowserSourceGeometry.Worker(TfSchemaReader.ReadJson(schema), includeDetailLevels).Decode,
         };
