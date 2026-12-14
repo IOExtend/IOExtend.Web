@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk.WebAssembly">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -9,6 +9,8 @@
     <WasmBuildNative>false</WasmBuildNative>
     <IOExtendFastReader Condition="'$(IOExtendParallelReader)' == 'true'">true</IOExtendFastReader>
     <IOExtendAot Condition="'$(IOExtendFastReader)' == 'true'">true</IOExtendAot>
+    <!-- AOT on .NET 10 can crash in the GC (Mono compiler bug, fixed in .NET 11.0.0); .NET 11 AOT is the default build. Pass -p:IOExtendAot=false for a quick interpreter build. -->
+    <IOExtendAot Condition="'$(IOExtendAot)' == ''">true</IOExtendAot>
     <DefineConstants Condition="'$(IOExtendParallelReader)' == 'true'">$(DefineConstants);PARALLEL_RVT_READER</DefineConstants>
     <DefineConstants Condition="'$(IOExtendFastReader)' == 'true'">$(DefineConstants);FAST_RVT_READER</DefineConstants>
     <_BuildPagedViewer Condition="'$(IOViewerSource)' != '' and '$(IOExtendFastReader)' != 'true'">true</_BuildPagedViewer>
@@ -20,7 +22,6 @@
     <DefaultItemExcludes Condition="'$(IOExtendThreaded)' != 'true'">$(DefaultItemExcludes);wwwroot/thread-isolation.js</DefaultItemExcludes>
   </PropertyGroup>
   <PropertyGroup Condition="'$(IOExtendAot)' == 'true'">
-    <TargetFramework Condition="'$(IOExtendThreaded)' != 'true'">net11.0</TargetFramework>
     <WasmBuildNative>true</WasmBuildNative>
     <RunAOTCompilation>true</RunAOTCompilation>
     <PublishTrimmed>true</PublishTrimmed>
