@@ -28,10 +28,12 @@
     <TrimMode Condition="'$(IOExtendFastReader)' == 'true'">full</TrimMode>
     <EmccInitialHeapSize>33554432</EmccInitialHeapSize>
     <EmccMaximumHeapSize>4294901760</EmccMaximumHeapSize>
-    <EmccExtraLDFlags>$(EmccExtraLDFlags) -sMALLOC=dlmalloc</EmccExtraLDFlags>
+    <EmccExtraLDFlags Condition="'$(IOExtendThreaded)' != 'true'">$(EmccExtraLDFlags) -sMALLOC=dlmalloc</EmccExtraLDFlags>
   </PropertyGroup>
   <PropertyGroup Condition="'$(IOExtendThreaded)' == 'true'">
     <WasmEnableThreads>true</WasmEnableThreads>
+    <!-- dlmalloc takes one lock for every allocation, and the decode threads wait on it; mimalloc keeps a heap per thread. -->
+    <EmccExtraLDFlags>$(EmccExtraLDFlags) -sMALLOC=mimalloc</EmccExtraLDFlags>
   </PropertyGroup>
   <PropertyGroup Condition="'$(WasmEnableThreads)' == 'true'">
     <DefineConstants>$(DefineConstants);BROWSER_THREADS</DefineConstants>
