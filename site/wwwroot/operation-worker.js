@@ -130,6 +130,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     runtime.setModuleImports('operation', {
       reportProgress: stage,
       inflatePartitionMembers(input) { return partitionInflater.inflate(input); },
+      copyInflatedPacket(output) { return partitionInflater.copyReply(output); },
       reportElementTable(elements) {
         if (!relaxed || elements <= relaxedGcElementLimit) return;
         heavyModel = true;

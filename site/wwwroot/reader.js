@@ -195,7 +195,10 @@ self.onmessage = async ({ data }) => {
     }
     setModuleImports('viewer', {
       ...decoders?.imports,
-      ...(partitionInflater && { inflatePartitionMembers: partitionInflater.inflate }),
+      ...(partitionInflater && {
+        inflatePartitionMembers: partitionInflater.inflate,
+        copyInflatedPacket: partitionInflater.copyReply,
+      }),
       updateGcProfile(phase, total) {
         if (phase === 'build-model' && total > 0) setSgenPool(1);
       },

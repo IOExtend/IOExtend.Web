@@ -2,13 +2,39 @@
 using System.Runtime.InteropServices.JavaScript;
 using RvtIO;
 
+#if MODEL_EXPORT
+internal static partial class Runner
+#else
 internal static partial class Program
+#endif
 {
     [JSExport]
     internal static void EnableBrowserPartitionInflate() => RvtFileReader.BrowserInflatePartitionMembers = InflatePartitionMembers;
 
+#if PARALLEL_RVT_READER
     [JSImport("inflatePartitionMembers", "viewer")]
     private static partial byte[] InflatePartitionMembers(byte[] input);
+#else
+#if MODEL_EXPORT
+    private const string PartitionModule = "operation";
+#else
+    private const string PartitionModule = "viewer";
+#endif
+
+    private static byte[] InflatePartitionMembers(byte[] input)
+    {
+        int length = InflatePacket(input);
+        if (length is <= 0 or > 32 * 1024 * 1024) return [];
+        var output = GC.AllocateUninitializedArray<byte>(length);
+        return CopyInflatedPacket(output) ? output : [];
+    }
+
+    [JSImport("inflatePartitionMembers", PartitionModule)]
+    private static partial int InflatePacket([JSMarshalAs<JSType.MemoryView>] Span<byte> input);
+
+    [JSImport("copyInflatedPacket", PartitionModule)]
+    private static partial bool CopyInflatedPacket([JSMarshalAs<JSType.MemoryView>] Span<byte> output);
+#endif
 
 #if PARALLEL_RVT_READER
     [JSExport]

@@ -173,8 +173,16 @@ for (const [format, ready, isolated, failRead] of [
       expectFailure: failRead,
       runWithScratch() {
         ran = true;
+        if (enabled) {
+          assert.equal(typeof imports.inflatePartitionMembers, 'function');
+          assert.equal(typeof imports.copyInflatedPacket, 'function');
+        }
         if (failRead) throw new Error('Read failed');
         imports.reportProgress('class-schema');
+        if (enabled) {
+          assert.equal(imports.inflatePartitionMembers({ length: 0 }), 0);
+          assert.equal(imports.copyInflatedPacket(new Uint8Array()), false);
+        }
         assert.equal(terminated, started);
         return JSON.stringify({ exitCode: 0, output: '', diagnostics: '' });
       },
