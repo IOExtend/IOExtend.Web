@@ -213,7 +213,7 @@ internal static partial class Program
         {
             case "metadata":
                 ReportProgress(8, "view.metadata");
-#if POOLED_BROWSER_GC
+#if POOLED_BROWSER_GC && !FAST_RVT_READER
                 if (update.Elements is int elements) ReportElementTable(elements);
 #endif
                 break;
@@ -293,8 +293,11 @@ internal static partial class Program
 #if POOLED_BROWSER_GC
     [JSImport("updateGcProfile", "viewer")]
     private static partial void UpdateGcProfile(string phase, [JSMarshalAs<JSType.Number>] long total);
+#endif
 
-    // The host may end the read here, by throwing, when the element table says the model is too large for its memory plan.
+#if POOLED_BROWSER_GC && !FAST_RVT_READER
+    // Only the main reader can restart with a stricter heap. The fast reader's
+    // progress schema has no element count.
     [JSImport("reportElementTable", "viewer")]
     private static partial void ReportElementTable(int elements);
 #endif
