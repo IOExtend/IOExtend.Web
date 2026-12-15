@@ -93,4 +93,43 @@
                CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
   </Target>
+  <Target Name="PrepareRvtAotProfile" BeforeTargets="_WasmAotCompileApp" Condition="'$(_WasmShouldAOT)' == 'true'">
+    <PropertyGroup>
+      <_RvtAotProfileName>rvtio-scene.aotprofile</_RvtAotProfileName>
+      <_RvtAotProfile>$(MSBuildProjectDirectory)/aot/$(_RvtAotProfileName)</_RvtAotProfile>
+      <_RvtAotProfileHash>disabled</_RvtAotProfileHash>
+      <_RvtAotProfileState>$(_WasmIntermediateOutputPath)rvtio-aot-profile.sha256</_RvtAotProfileState>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(IOExtendAotProfile)' != 'false'">
+      <_RvtAotAssemblyDirectories Include="@(_WasmAssembliesInternal->'%(RootDir)%(Directory)')" />
+      <_RvtAotAssemblyDirectories Include="$(_WasmIntermediateOutputPath)" Condition="'$(WasmDedup)' == 'true'" />
+      <_RvtAotDistinctDirectories Include="@(_RvtAotAssemblyDirectories->DistinctWithCase())" />
+      <!-- WasmAotProfilePath adds profile-only. Pass the staged file as a regular profile
+           using its basename because Mono separates AOT arguments with commas. -->
+      <MonoAOTCompilerDefaultAotArguments Include="profile=$(_RvtAotProfileName)" />
+    </ItemGroup>
+    <PropertyGroup Condition="'$(IOExtendAotProfile)' != 'false'">
+      <!-- MonoAOTCompiler stages inputs in aot-in when assemblies come from multiple directories. -->
+      <_RvtAotCompilerDirectory>$(_WasmIntermediateOutputPath)aot-in</_RvtAotCompilerDirectory>
+      <_RvtAotCompilerDirectory Condition="@(_RvtAotDistinctDirectories->Count()) == 1">@(_RvtAotDistinctDirectories)</_RvtAotCompilerDirectory>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_RvtAotProfile)" DestinationFolder="$(_RvtAotCompilerDirectory)" Condition="'$(IOExtendAotProfile)' != 'false'">
+      <Output TaskParameter="CopiedFiles" ItemName="FileWrites" />
+    </Copy>
+    <GetFileHash Files="$(_RvtAotCompilerDirectory)/$(_RvtAotProfileName)" Condition="'$(IOExtendAotProfile)' != 'false'">
+      <Output TaskParameter="Hash" PropertyName="_RvtAotProfileHash" />
+    </GetFileHash>
+    <ReadLinesFromFile File="$(_RvtAotProfileState)" Condition="Exists('$(_RvtAotProfileState)')">
+      <Output TaskParameter="Lines" ItemName="_PreviousRvtAotProfileHash" />
+    </ReadLinesFromFile>
+    <!-- Mono checks only assembly timestamps against its cached AOT outputs. -->
+    <ItemGroup Condition="'@(_PreviousRvtAotProfileHash)' != '$(_RvtAotProfileHash)'">
+      <_StaleRvtAotOutputs Include="$(_WasmIntermediateOutputPath)*.dll.bc;$(_WasmIntermediateOutputPath)aot_compiler_cache.json" />
+    </ItemGroup>
+    <Delete Files="@(_StaleRvtAotOutputs)" />
+    <WriteLinesToFile File="$(_RvtAotProfileState)" Lines="$(_RvtAotProfileHash)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <FileWrites Include="$(_RvtAotProfileState)" />
+    </ItemGroup>
+  </Target>
 </Project>
