@@ -235,7 +235,12 @@ self.onmessage = async ({ data }) => {
         if (!readInput(offset, destination, 0, destination.length)) throw new Error('view.rangeRead');
       },
       reportProgress(percent, key, completed, total) {
-        if (key === 'phase.class-schema') partitionInflater?.close();
+        if (key === 'phase.class-schema') {
+          partitionInflater?.close();
+          // Element records and source geometry also allocate major heap blocks.
+          // Group them before those passes grow the non-shrinking WASM heap.
+          if (pooledGc) setSgenPool(1);
+        }
         if (key === 'phase.element-properties') decoders?.retireIdleDecoders();
         finishContainer();
         if (key === 'view.geometry') {
