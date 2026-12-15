@@ -26,6 +26,8 @@
 
 При просмотре RVT и экспорте в HTML, GLB, OBJ и IFC браузер может распаковывать независимые сегменты через `DecompressionStream` в группе до четырёх воркеров. Для этого нужны временное хранилище OPFS и изоляция источника. Если браузер не поддерживает этот режим или воркер завершается с ошибкой, сегменты распаковывает ядро.
 
+Для постраничного просмотра и экспорта с OPFS используйте исходники RvtIO с поддержкой `BrowserInflatePartitionMembersInto`. Во время чтения одного файла ядро повторно использует два буфера размером до 32 МиБ каждый. Браузер получает только заполненную часть входного буфера и записывает ответ в выделенный для него диапазон. Профили `IOExtendFastReader` и `IOExtendParallelReader` сохраняют прежний интерфейс обмена массивами.
+
 ```powershell
 dotnet publish -c Release -o publish-web -p:RvtIOProgressSource=/path/to/RvtIO -p:IOViewerSource=/path/to/IOViewer
 python -m http.server 8976 --bind 127.0.0.1 --directory publish-web/wwwroot

@@ -9,7 +9,11 @@ internal static partial class Program
 #endif
 {
     [JSExport]
+#if FAST_RVT_READER || PARALLEL_RVT_READER
     internal static void EnableBrowserPartitionInflate() => RvtFileReader.BrowserInflatePartitionMembers = InflatePartitionMembers;
+#else
+    internal static void EnableBrowserPartitionInflate() => RvtFileReader.BrowserInflatePartitionMembersInto = InflatePartitionMembers;
+#endif
 
 #if PARALLEL_RVT_READER
     [JSImport("inflatePartitionMembers", "viewer")]
@@ -21,6 +25,7 @@ internal static partial class Program
     private const string PartitionModule = "viewer";
 #endif
 
+#if FAST_RVT_READER
     private static byte[] InflatePartitionMembers(byte[] input)
     {
         int length = InflatePacket(input);
@@ -28,6 +33,14 @@ internal static partial class Program
         var output = GC.AllocateUninitializedArray<byte>(length);
         return CopyInflatedPacket(output) ? output : [];
     }
+#else
+    private static bool InflatePartitionMembers(Span<byte> input, Span<byte> output)
+    {
+        int length = InflatePacket(input);
+        // Copy consumes the pending reply and closes the pool on a size mismatch.
+        return length > 0 && CopyInflatedPacket(output) && length == output.Length;
+    }
+#endif
 
     [JSImport("inflatePartitionMembers", PartitionModule)]
     private static partial int InflatePacket([JSMarshalAs<JSType.MemoryView>] Span<byte> input);
