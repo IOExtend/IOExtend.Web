@@ -436,14 +436,17 @@ internal static partial class Runner
 
     private static void WriteScene(SceneDocument document, string output)
     {
-        using var stream = File.Create(output);
+        // Each file write crosses into JavaScript and may write directly to OPFS.
+        const int bufferSize = 64 * 1024;
+        using var stream = File.Create(output, bufferSize);
         switch (Path.GetExtension(output))
         {
             case ".glb":
                 GlbSceneWriter.Write(document, stream);
                 break;
             case ".obj":
-                using (var writer = new StreamWriter(stream)) ObjSceneWriter.Write(document, writer);
+                using (var writer = new StreamWriter(stream, encoding: null, bufferSize: bufferSize))
+                    ObjSceneWriter.Write(document, writer);
                 break;
             case ".html":
                 HtmlViewerExporter.Export(document, stream);
