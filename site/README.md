@@ -12,7 +12,7 @@
 
 ## Запуск
 
-Соберите проект с .NET 11 SDK с рабочей нагрузкой `wasm-tools` и запустите статический сервер в папке с результатом. По умолчанию ядро компилируется AOT. Для быстрой сборки с интерпретатором добавьте `-p:IOExtendAot=false`.
+Соберите проект с .NET 11 SDK с рабочей нагрузкой `wasm-tools` и запустите статический сервер в папке с результатом. Обычная сборка Release компилирует ядро AOT, а Debug использует интерпретатор. Для сборки Release с интерпретатором добавьте `-p:IOExtendAot=false`.
 Для сборки с временным хранилищем используйте исходники RvtIO с поддержкой `RvtSceneOptions.ReadSourceSceneGeometry`. Чтобы подключить постраничный просмотр, подготовьте зависимости Node.js в исходниках IOViewer и передайте обе папки при сборке. [RvtIO PR #308](https://github.com/IOExtend/RvtIO/pull/308) · [IOViewer PR #81](https://github.com/IOExtend/IOViewer/pull/81)
 [Прогресс чтения](https://github.com/IOExtend/RvtIO/pull/304), [ограничение временных результатов декодирования](https://github.com/IOExtend/RvtIO/pull/305), [чтение RVT из потока](https://github.com/IOExtend/RvtIO/pull/306), [чтение страниц RVT без копии потока](https://github.com/IOExtend/RvtIO/pull/307).
 
@@ -92,7 +92,7 @@ node prepare-web-release.mjs publish-web-aot/wwwroot --fast-reader ../artifacts/
 Service Worker. При первом посещении он перезагружает страницу, пока посетитель ещё не начал выбирать файл.
 Аргумент со статическим URL без заголовков в `fast-reader-smoke.cjs` проверяет этот запуск в отдельном контексте Chromium.
 
-Экспериментальный профиль `-p:IOExtendThreaded=true` собирает AOT-версию на .NET 11 SDK с `wasm-tools` и исходниками RvtIO из #311 поверх #308. Передавайте его вместе с `-p:IOExtendAot=true` и `-p:IOExtendFallbackSite=/path/to/publish-web-aot/wwwroot`. Для обеих сборок используйте одну ревизию IOViewer. Профиль декодирует геометрию в четырёх потоках или меньше и применяет результаты в порядке записей RVT. [RvtIO #311](https://github.com/IOExtend/RvtIO/pull/311)
+Экспериментальный профиль `-p:IOExtendThreaded=true` нацелен на .NET 10. Для .NET 11 SDK установите рабочую нагрузку `wasm-tools-net10`. Mono .NET 11 завершает запуск этой многопоточной сборки ошибкой внутри Web Worker. В .NET 10 сохраняется известный риск сбоя AOT внутри сборщика мусора. Публикуйте профиль в Release с исходниками RvtIO из #311 поверх #308 и `-p:IOExtendFallbackSite=/path/to/publish-web-aot/wwwroot`. Для обеих сборок используйте одну ревизию IOViewer. Профиль декодирует геометрию в четырёх потоках или меньше и применяет результаты в порядке записей RVT. [dotnet/runtime #114140](https://github.com/dotnet/runtime/issues/114140) · [RvtIO #311](https://github.com/IOExtend/RvtIO/pull/311)
 
 На хостинге с заголовками `Cross-Origin-Opener-Policy: same-origin` и `Cross-Origin-Embedder-Policy: require-corp` доступна общая память WebAssembly. Файлы `.mjs` должны отдаваться с типом JavaScript. Для GitHub Pages разместите эту сборку в отдельном каталоге, например `parallel/`. При первом визите Service Worker добавит заголовки в пределах этого каталога и перезагрузит страницу, если посетитель ещё не начал выбирать файл. Без изоляции сайт использует однопоточную сборку. [Поддержка потоков в .NET WebAssembly](https://github.com/dotnet/runtime/blob/main/src/mono/wasm/features.md#multi-threading)
 
