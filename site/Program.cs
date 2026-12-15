@@ -69,7 +69,7 @@ internal static partial class Program
 
         string extension = Path.GetExtension(name).ToLowerInvariant();
         bool revit = extension is ".rvt" or ".rfa";
-        using var stream = new BrowserFileStream(length);
+        using var stream = new BrowserFileStream(length, ReadRange, cacheSectors: revit && useScratch);
         using var triangleScratch = revit && useScratch ? OpenReaderScratch(triangles: true) : null;
         var (scene, diagnostics) = extension switch
         {
@@ -324,6 +324,11 @@ internal static partial class Program
     {
         public void Report(T value) => report(value);
     }
+
+    [JSImport("readRange", "viewer")]
+    private static partial void ReadRange(
+        [JSMarshalAs<JSType.Number>] long offset,
+        [JSMarshalAs<JSType.MemoryView>] Span<byte> destination);
 
     [JSImport("reportProgress", "viewer")]
     private static partial void ReportProgress(int percent, string key, double completed = 0, double total = 0);
