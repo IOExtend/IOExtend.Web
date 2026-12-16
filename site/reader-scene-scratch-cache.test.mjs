@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cacheSceneScratch } from './wwwroot/reader-scratch.js';
+import { bufferScratchFile, cacheSceneScratch } from './wwwroot/reader-scratch.js';
 
 const pageBytes = 64 * 1024;
 
@@ -79,6 +79,119 @@ test('dirty eviction and buffered rewrites preserve the disk and match an indepe
   assert.deepEqual(read(file, 0, 5), [0, 0, 0, 2]);
   file.close();
   assert.deepEqual(read(disk, 0, 5), [0, 0, 0, 2]);
+});
+
+test('an initial spill goes straight to storage and subsequent partial updates preserve its bytes', () => {
+  const disk = backing(2 * pageBytes);
+  const file = cacheSceneScratch(disk, 2);
+  const bytes = new Uint8Array(3 * pageBytes + 1);
+  bytes.set([1, 2, 3], pageBytes - 1);
+  bytes[bytes.length - 1] = 4;
+  assert.equal(file.write(bytes, { at: 0 }), bytes.length);
+  assert.equal(disk.writes, 2);
+  assert.equal(disk.reads, 0);
+  file.write(Uint8Array.of(9), { at: pageBytes });
+  assert.deepEqual(read(file, pageBytes - 1, 3), [1, 9, 3]);
+  assert.deepEqual(read(file, bytes.length - 2, 4), [0, 4]);
+  file.close();
+  assert.deepEqual(read(disk, pageBytes - 1, 3), [1, 9, 3]);
+});
+
+test('a stalled initial spill exposes only the bytes that reached storage', () => {
+  const disk = backing();
+  const write = disk.write.bind(disk);
+  disk.write = (bytes, options) => options.at ? 0 : write(bytes.subarray(0, 1), options);
+  const file = cacheSceneScratch(disk, 1);
+  const bytes = new Uint8Array(pageBytes);
+  bytes[0] = 5;
+  assert.throws(() => file.write(bytes, { at: 0 }), /view\.scratchFailed/);
+  assert.deepEqual(read(file, 0, 2), [5]);
+  file.close();
+  assert(disk.closed);
+});
+
+test('spilled storage reuses full pages within the shared budget until reset', () => {
+  const disk = backing(4 * pageBytes);
+  const capacity = 3 * pageBytes + 2;
+  const budget = { available: capacity };
+  const file = bufferScratchFile(cacheSceneScratch(disk, 1), budget);
+  const bytes = new Uint8Array(capacity);
+  bytes.set([2, 3, 4], 2 * pageBytes - 1);
+  bytes.set([5, 6], 3 * pageBytes);
+  file.write(bytes, { at: 0 });
+  file.commit();
+  assert.equal(budget.available, 0);
+  assert.equal(disk.writes, 1);
+  bytes.fill(7);
+  assert.deepEqual(read(file, 2 * pageBytes - 1, 3), [2, 3, 4]);
+  assert.equal(disk.reads, 0);
+  // The partial final page has to be fetched, evicting the oldest full page.
+  assert.deepEqual(read(file, 3 * pageBytes, 3), [5, 6]);
+  assert.equal(disk.reads, 1);
+  file.write(Uint8Array.of(8), { at: 2 * pageBytes });
+  assert.deepEqual(read(file, 0, 1), [0]);
+  assert.deepEqual(read(file, 2 * pageBytes, 2), [8, 4]);
+  assert.equal(disk.reads, 2);
+  file.truncate(1);
+  assert.equal(budget.available, capacity);
+  file.truncate(0);
+  assert.deepEqual(read(file, 0, 1), []);
+  file.close();
+  assert.equal(budget.available, capacity);
+});
+
+test('a full cache survives a failed eviction and returns the shared budget on close', () => {
+  const budget = { available: 2 * pageBytes };
+  const disk = backing(2 * pageBytes);
+  const file = bufferScratchFile(cacheSceneScratch(disk, 1), budget);
+  file.write(new Uint8Array(2 * pageBytes), { at: 0 });
+  file.write(Uint8Array.of(3), { at: 2 * pageBytes });
+  assert.equal(budget.available, 0);
+  file.write(Uint8Array.of(4), { at: pageBytes });
+  const write = disk.write;
+  disk.write = () => 0;
+  assert.throws(() => read(file, 0, 1), /view\.scratchFailed/);
+  assert.deepEqual(read(file, 2 * pageBytes, 1), [3]);
+  disk.write = write;
+  file.close();
+  assert.equal(budget.available, 2 * pageBytes);
+  assert.deepEqual(read(disk, pageBytes, 1), [4]);
+  assert.deepEqual(read(disk, 2 * pageBytes, 1), [3]);
+});
+
+test('a retry after a failed read stays within the original spill buffer', () => {
+  const budget = { available: 2 * pageBytes };
+  const disk = backing(2 * pageBytes);
+  const file = bufferScratchFile(cacheSceneScratch(disk, 1), budget);
+  const seed = new Uint8Array(2 * pageBytes);
+  seed[0] = 8;
+  file.write(seed, { at: 0 });
+  file.write(Uint8Array.of(7), { at: 2 * pageBytes });
+  const load = disk.read.bind(disk);
+  const buffers = [];
+  disk.read = (bytes, options) => {
+    buffers.push(bytes.buffer);
+    return buffers.length === 1 ? 0 : load(bytes, options);
+  };
+  assert.throws(() => read(file, 0, 1), /view\.scratchFailed/);
+  assert.deepEqual(read(file, 0, 1), [8]);
+  assert.equal(buffers.length, 2);
+  assert.strictEqual(buffers[1], buffers[0]);
+  file.close();
+  assert.equal(budget.available, 2 * pageBytes);
+});
+
+test('retrying a large initial write replaces dirty bytes left by a failed eviction', () => {
+  const disk = backing(pageBytes);
+  const file = cacheSceneScratch(disk, 1);
+  const write = disk.write;
+  disk.write = () => 0;
+  assert.throws(() => file.write(Uint8Array.of(7, 8), { at: pageBytes - 1 }), /view\.scratchFailed/);
+  disk.write = write;
+  file.write(new Uint8Array(pageBytes), { at: 0 });
+  assert.deepEqual(read(file, pageBytes - 1, 1), [0]);
+  file.close();
+  assert.deepEqual(read(disk, pageBytes - 1, 1), [0]);
 });
 
 test('coalesces alternating writes and reads to a hot scene page', () => {

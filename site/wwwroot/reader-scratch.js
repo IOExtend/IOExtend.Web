@@ -31,6 +31,7 @@ export function bufferScratchFile(file, budget) {
       if (written <= 0) throw new Error('view.scratchFailed');
       at += written;
     }
+    file.reuseSpill?.(bytes, budget);
   }
 
   return {
@@ -86,7 +87,34 @@ export function cacheSceneScratch(file, pageLimit = 128) {
   const pages = new Map();
   let length = 0;
   let storedLength = 0;
-  let lastPage;
+  let spill;
+  let spare;
+  // Keep eviction constant-time even when a spill supplies thousands of pages.
+  const recent = {};
+  recent.next = recent.prev = recent;
+
+  function touch(page) {
+    page.prev = recent.prev;
+    page.next = recent;
+    recent.prev.next = page;
+    recent.prev = page;
+    return page;
+  }
+
+  function unlink(page) {
+    page.prev.next = page.next;
+    page.next.prev = page.prev;
+  }
+
+  function clearPages() {
+    pages.clear();
+    spare = undefined;
+    recent.next = recent.prev = recent;
+    if (spill) {
+      spill.budget.available += spill.size;
+      spill = undefined;
+    }
+  }
 
   function flushPage(page) {
     if (page.dirtyEnd <= page.dirtyStart) return;
@@ -105,21 +133,24 @@ export function cacheSceneScratch(file, pageLimit = 128) {
   }
 
   function getPage(start, preserve) {
-    if (lastPage?.start === start) return lastPage;
+    if (recent.prev.start === start) return recent.prev;
     let page = pages.get(start);
     if (page) {
-      pages.delete(start);
+      unlink(page);
     } else {
-      let bytes;
-      if (pages.size === pageLimit) {
-        const oldest = pages.values().next().value;
-        flushPage(oldest);
-        pages.delete(oldest.start);
-        bytes = oldest.bytes;
+      if (pages.size === (spill?.limit ?? pageLimit)) {
+        page = recent.next;
+        flushPage(page);
+        unlink(page);
+        pages.delete(page.start);
       } else {
-        bytes = new Uint8Array(pageBytes);
+        page = spare ?? { bytes: new Uint8Array(pageBytes), dirtyStart: pageBytes, dirtyEnd: 0 };
       }
+      page.start = start;
       if (preserve) {
+        // Keep the slot if a partial read fails. Other pages may still share its buffer.
+        spare = page;
+        const { bytes } = page;
         const existing = Math.min(pageBytes, Math.max(0, storedLength - start));
         for (let copied = 0; copied < existing;) {
           const read = file.read(bytes.subarray(copied, existing), { at: start + copied });
@@ -128,13 +159,25 @@ export function cacheSceneScratch(file, pageLimit = 128) {
         }
         bytes.fill(0, existing);
       }
-      page = { start, bytes, dirtyStart: pageBytes, dirtyEnd: 0 };
+      spare = undefined;
+      pages.set(start, page);
     }
-    pages.set(start, page);
-    return lastPage = page;
+    return touch(page);
   }
 
   return {
+    // Only bufferScratchFile transfers ownership of a spill. Regular writes
+    // borrow the caller's bytes, which may be overwritten immediately.
+    reuseSpill(bytes, budget) {
+      const limit = Math.floor(bytes.byteLength / pageBytes);
+      if (limit <= pageLimit || pages.size || bytes.byteLength > budget.available) return;
+      spill = { limit, size: bytes.byteLength, budget };
+      budget.available -= bytes.byteLength;
+      for (let start = 0; start < limit * pageBytes; start += pageBytes) {
+        const view = bytes.subarray(start, start + pageBytes);
+        pages.set(start, touch({ start, bytes: view, dirtyStart: pageBytes, dirtyEnd: 0 }));
+      }
+    },
     read(bytes, { at }) {
       const count = Math.min(bytes.byteLength, Math.max(0, length - at));
       for (let copied = 0; copied < count;) {
@@ -149,6 +192,16 @@ export function cacheSceneScratch(file, pageLimit = 128) {
     },
     write(bytes, { at }) {
       const count = bytes.byteLength;
+      // Write a large initial spill before splitting it into reusable pages.
+      if (at === 0 && !length && !storedLength && !pages.size && count >= pageLimit * pageBytes) {
+        while (length < count) {
+          const written = file.write(bytes.subarray(length), { at: length });
+          if (written <= 0) throw new Error('view.scratchFailed');
+          length += written;
+          storedLength = length;
+        }
+        return count;
+      }
       for (let copied = 0; copied < count;) {
         const inside = at % pageBytes;
         const part = Math.min(count - copied, pageBytes - inside);
@@ -165,8 +218,7 @@ export function cacheSceneScratch(file, pageLimit = 128) {
     truncate(size) {
       if (size !== 0) flushPages();
       file.truncate(size);
-      pages.clear();
-      lastPage = undefined;
+      clearPages();
       length = storedLength = size;
     },
     commit() { flushPages(); },
@@ -176,7 +228,10 @@ export function cacheSceneScratch(file, pageLimit = 128) {
     },
     close() {
       try { flushPages(); }
-      finally { file.close(); }
+      finally {
+        clearPages();
+        file.close();
+      }
     },
   };
 }
