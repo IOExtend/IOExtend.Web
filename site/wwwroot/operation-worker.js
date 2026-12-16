@@ -47,7 +47,7 @@ function mountInput(fs, directory, file, onRead, windowSize) {
   return path;
 }
 
-export async function runOperation(dotnet, { file, format, sceneFormats, target, targetProfile, scratchDirectory, allowLoss, sourceGeometryWorkers }, useRecordWorkers = false) {
+export async function runOperation(dotnet, { file, format, sceneFormats, target, targetProfile, scratchDirectory, allowLoss, sourceGeometryWorkers, garbageCollector }, useRecordWorkers = false) {
   let memoryError;
   let localStorage;
   let gzip;
@@ -98,8 +98,9 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
 
     stage('runtime');
     const nurserySize = revitIfc ? 32 : revitScene ? 16 : 0;
-    const gcParameters = garbageCollectorParams(scratchDirectory ? nurserySize : 0, recordWorkers);
-    const builder = !probe && isRevit(file.name)
+    const gcParameters = garbageCollectorParams(scratchDirectory ? nurserySize : 0, recordWorkers, garbageCollector);
+    if (garbageCollector) console.info(`MONO_GC_PARAMS=${gcParameters}`);
+    const builder = !probe && isRevit(file.name) && gcParameters
       ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', gcParameters)
       : dotnet;
     const exportBuilder = scratchDirectory && (revitIfc || revitScene)
@@ -427,8 +428,19 @@ export function eligibleRecordWorkerCount(enabled, size) {
   return Math.max(0, Math.min(highMemory ? 4 : 2, cores - 1));
 }
 
-function garbageCollectorParams(nurserySize, recordWorkers) {
-  if (nurserySize) return `soft-heap-limit=512m,nursery-size=${nurserySize}m`;
+export function garbageCollectorParams(nurserySize, recordWorkers, { heapLimit, nursery } = {}) {
   // Leave address space for the final compound-file checks after the writer finishes.
-  return recordWorkers > 0 ? 'soft-heap-limit=384m' : 'soft-heap-limit=512m';
+  const defaultLimit = !nurserySize && recordWorkers > 0 ? 384 : 512;
+  // Experimental page options for measuring large models: ?gcHeapLimit=<MiB>|none&gcNursery=<MiB>.
+  const limit = heapLimit === 'none' ? 0 : megabytes('gcHeapLimit', heapLimit, 128, 3072) ?? defaultLimit;
+  const young = megabytes('gcNursery', nursery, 4, 256, true) ?? nurserySize;
+  return [limit && `soft-heap-limit=${limit}m`, young && `nursery-size=${young}m`].filter(Boolean).join(',');
+}
+
+function megabytes(name, value, min, max, powerOfTwo = false) {
+  if (value === undefined || value === null) return undefined;
+  const size = typeof value === 'string' && /^[1-9]\d{0,3}$/.test(value) ? Number(value) : NaN;
+  if (size >= min && size <= max && (!powerOfTwo || (size & (size - 1)) === 0)) return size;
+  console.warn(`Ignoring ${name}=${value}: expected ${powerOfTwo ? 'a power of two ' : ''}from ${min} to ${max} MiB.`);
+  return undefined;
 }

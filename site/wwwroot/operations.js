@@ -3,7 +3,11 @@ import { targetReleases } from './revit-versions.js';
 import { formatNumber, hasTranslation, localize, message, t } from './i18n.js';
 import { createScratch, disposeScratch } from './scratch-directory.js';
 
-export const sourceGeometryWorkers = new URLSearchParams(location.search).get('geometryWorkers') === '4' ? 4 : 0;
+const pageOptions = new URLSearchParams(location.search);
+export const sourceGeometryWorkers = pageOptions.get('geometryWorkers') === '4' ? 4 : 0;
+const garbageCollector = pageOptions.has('gcHeapLimit') || pageOptions.has('gcNursery')
+  ? { heapLimit: pageOptions.get('gcHeapLimit') ?? undefined, nursery: pageOptions.get('gcNursery') ?? undefined }
+  : undefined;
 
 const byId = id => document.getElementById(id);
 const app = byId('app');
@@ -342,7 +346,8 @@ function runWorker(job, data, onProgress) {
       else finish(resolve, result);
     };
     try {
-      worker.postMessage(job.mode === 'export' && sourceGeometryWorkers ? { ...data, sourceGeometryWorkers } : data);
+      const message = job.mode === 'export' && sourceGeometryWorkers ? { ...data, sourceGeometryWorkers } : data;
+      worker.postMessage(garbageCollector ? { ...message, garbageCollector } : message);
     }
     catch (error) { finish(reject, error); }
   });

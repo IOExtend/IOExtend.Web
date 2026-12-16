@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
-import { eligibleRecordWorkerCount, runOperation } from './wwwroot/operation-worker.js';
+import { eligibleRecordWorkerCount, garbageCollectorParams, runOperation } from './wwwroot/operation-worker.js';
 
 const MiB = 1024 * 1024;
 
@@ -117,7 +117,7 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
   await runOperation(dotnet, {
     file, format, target: options.target, targetProfile: options.targetProfile, allowLoss: options.allowLoss,
     scratchDirectory: options.scratchDirectory, sceneFormats: options.sceneFormats,
-    sourceGeometryWorkers: options.sourceGeometryWorkers,
+    sourceGeometryWorkers: options.sourceGeometryWorkers, garbageCollector: options.garbageCollector,
   }, options.enableRecordWorkers);
   const result = messages.at(-1);
   if (response.exitCode !== 0 || options.sceneFormats || options.expectFailure) return result;
@@ -243,6 +243,31 @@ for (const [format, withScratch, parameters] of [
     assert.deepEqual(configuration, expected);
   });
 }
+
+test('page options override the garbage collector settings within limits', t => {
+  const warnings = [];
+  t.mock.method(console, 'warn', message => warnings.push(message));
+  assert.equal(garbageCollectorParams(32, 0, { heapLimit: '1536' }), 'soft-heap-limit=1536m,nursery-size=32m');
+  assert.equal(garbageCollectorParams(32, 0, { heapLimit: 'none' }), 'nursery-size=32m');
+  assert.equal(garbageCollectorParams(0, 0, { heapLimit: 'none' }), '');
+  assert.equal(garbageCollectorParams(0, 2, { nursery: '64' }), 'soft-heap-limit=384m,nursery-size=64m');
+  assert.equal(garbageCollectorParams(16, 0, { heapLimit: '1024', nursery: '128' }), 'soft-heap-limit=1024m,nursery-size=128m');
+  assert.deepEqual(warnings, []);
+  for (const options of [{ heapLimit: '64' }, { heapLimit: '4096' }, { heapLimit: '1.5g' }, { nursery: '48' }, { nursery: '512' }, { nursery: '' }])
+    assert.equal(garbageCollectorParams(32, 0, options), 'soft-heap-limit=512m,nursery-size=32m');
+  assert.equal(warnings.length, 6);
+});
+
+test('Revit IFC passes the page garbage collector settings to the runtime', async t => {
+  t.mock.method(console, 'info', () => {});
+  const configuration = [];
+  await run(t, 'model.rvt', 'ifc', MiB, undefined, undefined, {
+    scratchDirectory: {},
+    garbageCollector: { heapLimit: 'none', nursery: '64' },
+    onEnvironmentVariable: (name, value) => configuration.push([name, value]),
+  });
+  assert.deepEqual(configuration, [['MONO_GC_PARAMS', 'nursery-size=64m'], ['RVTIO_COMPACT_FACE_ARCHIVE', '1']]);
+});
 
 test('shows the kernel error when the CLI prints a report path afterward', async t => {
   const error = 'error: The target schema is missing a required class.';
