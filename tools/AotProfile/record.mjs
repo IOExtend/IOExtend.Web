@@ -1,13 +1,16 @@
-// node record.mjs <publish>/wwwroot <out.aotprofile> model.rvt [model.rvt ...]
+// node record.mjs [--ifc] <publish>/wwwroot <out.aotprofile> model.rvt [model.rvt ...]
 // Reads each model once in the profiler build and writes the AOT profile with only
-// the records the AOT compiler uses from it (generic instances).
+// the records the AOT compiler uses from it (generic instances). With --ifc it also
+// exports each model to IFC, as the operations worker does.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [root, out, ...models] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const ifc = argv[0] === '--ifc';
+const [root, out, ...models] = ifc ? argv.slice(1) : argv;
 if (!root || !out || models.length === 0) {
-  console.error('usage: node record.mjs <publish>/wwwroot <out.aotprofile> model.rvt [model.rvt ...]');
+  console.error('usage: node record.mjs [--ifc] <publish>/wwwroot <out.aotprofile> model.rvt [model.rvt ...]');
   process.exit(2);
 }
 
@@ -25,8 +28,12 @@ const rt = await dotnet
   .create();
 const exports = await rt.getAssemblyExports(rt.getConfig().mainAssemblyName);
 for (const file of models) {
-  const started = performance.now();
-  log(exports.Entry.Read(readFileSync(file), basename(file)), `(${Math.round(performance.now() - started)} ms)`);
+  const data = readFileSync(file);
+  let started = performance.now();
+  log(exports.Entry.Read(data, basename(file)), `(${Math.round(performance.now() - started)} ms)`);
+  if (!ifc) continue;
+  started = performance.now();
+  log(exports.Entry.ExportIfc(data, basename(file)), `(${Math.round(performance.now() - started)} ms)`);
 }
 exports.Entry.WriteAotProfile();
 if (!profile) { console.error('The profiler sent no data.'); process.exit(1); }

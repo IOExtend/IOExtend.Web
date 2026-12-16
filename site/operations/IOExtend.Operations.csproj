@@ -68,4 +68,44 @@
   <ItemGroup>
     <Compile Remove="compat/**/*.cs;profile-tool/**/*.cs" />
   </ItemGroup>
+  <!-- Generic instances that the model-export worker runs (IFC, GLB, HTML, OBJ) are not in the
+       AOT image unless a profile lists them, so they fall back to the interpreter.
+       The profile is recorded by tools/AotProfile (see its README). -->
+  <Target Name="PrepareOperationsAotProfile" BeforeTargets="_WasmAotCompileApp" Condition="'$(_WasmShouldAOT)' == 'true' and '$(DowngradeSource)' == ''">
+    <PropertyGroup>
+      <_OperationsAotProfileName>rvtio-operations.aotprofile</_OperationsAotProfileName>
+      <_OperationsAotProfile>$(MSBuildProjectDirectory)/aot/$(_OperationsAotProfileName)</_OperationsAotProfile>
+      <_OperationsAotProfileHash>disabled</_OperationsAotProfileHash>
+      <_OperationsAotProfileState>$(_WasmIntermediateOutputPath)operations-aot-profile.sha256</_OperationsAotProfileState>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(IOExtendAotProfile)' != 'false'">
+      <_OperationsAotAssemblyDirectories Include="@(_WasmAssembliesInternal->'%(RootDir)%(Directory)')" />
+      <_OperationsAotAssemblyDirectories Include="$(_WasmIntermediateOutputPath)" Condition="'$(WasmDedup)' == 'true'" />
+      <_OperationsAotDistinctDirectories Include="@(_OperationsAotAssemblyDirectories->DistinctWithCase())" />
+      <!-- As in site/IOExtend.Web.csproj: a regular profile, passed by basename. -->
+      <MonoAOTCompilerDefaultAotArguments Include="profile=$(_OperationsAotProfileName)" />
+    </ItemGroup>
+    <PropertyGroup Condition="'$(IOExtendAotProfile)' != 'false'">
+      <_OperationsAotCompilerDirectory>$(_WasmIntermediateOutputPath)aot-in</_OperationsAotCompilerDirectory>
+      <_OperationsAotCompilerDirectory Condition="@(_OperationsAotDistinctDirectories->Count()) == 1">@(_OperationsAotDistinctDirectories)</_OperationsAotCompilerDirectory>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_OperationsAotProfile)" DestinationFolder="$(_OperationsAotCompilerDirectory)" Condition="'$(IOExtendAotProfile)' != 'false'">
+      <Output TaskParameter="CopiedFiles" ItemName="FileWrites" />
+    </Copy>
+    <GetFileHash Files="$(_OperationsAotCompilerDirectory)/$(_OperationsAotProfileName)" Condition="'$(IOExtendAotProfile)' != 'false'">
+      <Output TaskParameter="Hash" PropertyName="_OperationsAotProfileHash" />
+    </GetFileHash>
+    <ReadLinesFromFile File="$(_OperationsAotProfileState)" Condition="Exists('$(_OperationsAotProfileState)')">
+      <Output TaskParameter="Lines" ItemName="_PreviousOperationsAotProfileHash" />
+    </ReadLinesFromFile>
+    <!-- Mono checks only assembly timestamps against its cached AOT outputs. -->
+    <ItemGroup Condition="'@(_PreviousOperationsAotProfileHash)' != '$(_OperationsAotProfileHash)'">
+      <_StaleOperationsAotOutputs Include="$(_WasmIntermediateOutputPath)*.dll.bc;$(_WasmIntermediateOutputPath)aot_compiler_cache.json" />
+    </ItemGroup>
+    <Delete Files="@(_StaleOperationsAotOutputs)" />
+    <WriteLinesToFile File="$(_OperationsAotProfileState)" Lines="$(_OperationsAotProfileHash)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <FileWrites Include="$(_OperationsAotProfileState)" />
+    </ItemGroup>
+  </Target>
 </Project>
