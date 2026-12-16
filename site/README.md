@@ -128,6 +128,13 @@ Service Worker. При первом посещении он перезагруж
 ```
 
 С .NET 11 SDK и рабочей нагрузкой `wasm-tools` к команде можно добавить `-LargeHeap`. Этот профиль компилирует обработчики экспорта и даунгрейда в WebAssembly заранее и задаёт верхнюю границу линейной памяти почти 4 ГиБ.
+
+AOT-сборка обработчика экспорта берёт из `operations/aot/rvtio-operations.aotprofile` список обобщённых методов, которые выполняют чтение RVT и экспорт в IFC. Как и для просмотра, без профиля часть обобщённых методов над типами-значениями выполняется в интерпретаторе. Чтобы собрать обработчики без профиля, задайте переменную окружения `IOExtendAotProfile=false`. Когда RvtIO заметно изменится, перезапишите профиль тем же инструментом с флагом `--ifc`. Укажите исходники RvtIO для экспорта и цели совместимости обработчиков:
+
+```powershell
+dotnet publish ../tools/AotProfile -c Release -o ../artifacts/aot-profile-operations -p:RvtIOSource=/path/to/RvtIO-export "-p:CustomAfterMicrosoftCommonTargets=$PWD/operations/compat/BrowserRvt.targets"
+node ../tools/AotProfile/record.mjs --ifc ../artifacts/aot-profile-operations/wwwroot operations/aot/rvtio-operations.aotprofile model1.rvt model2.rvt
+```
 Для сравнительной сборки экспорта с исходниками из #310 передайте `-RvtIOPartitionScratch:$false`. Доступные счётчики этапов зависят от API выбранного ядра.
 
 Экспериментальная сборка даунгрейда с `-LargeHeap -ParallelDowngradeGzipWasm <путь-к-compress-member.wasm>` сжимает независимые блоки RVT в браузерных воркерах. Для сборки модуля на Windows запустите `./parallel/gzip/Build.ps1 -ZlibHeaders <каталог-заголовков-zlib> -Output <путь-к-compress-member.wasm>` с публичными заголовками zlib, соответствующими комплекту WebAssembly SDK. Публикация включает модуль вместе с воркерами. Сжатие запускается при изоляции страницы и наличии нескольких логических процессоров. При отсутствии этих условий и при отказе воркера даунгрейд использует штатное сжатие.
