@@ -225,9 +225,9 @@ test('Revit HTML export lends its current heap to the name workers', async t => 
 });
 
 for (const [format, withScratch, parameters] of [
-  ['html', true, 'soft-heap-limit=512m,nursery-size=16m'],
-  ['glb', true, 'soft-heap-limit=512m,nursery-size=16m'],
-  ['obj', true, 'soft-heap-limit=512m,nursery-size=16m'],
+  ['html', true, 'soft-heap-limit=512m,nursery-size=32m'],
+  ['glb', true, 'soft-heap-limit=512m,nursery-size=32m'],
+  ['obj', true, 'soft-heap-limit=512m,nursery-size=32m'],
   ['html', false, 'soft-heap-limit=512m'],
   ['ifc', true, 'soft-heap-limit=512m,nursery-size=32m'],
   ['ifc-parameters', true, 'soft-heap-limit=512m,nursery-size=32m'],
