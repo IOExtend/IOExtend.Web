@@ -97,7 +97,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     }
 
     stage('runtime');
-    const nurserySize = revitIfc ? 32 : revitScene ? 16 : 0;
+    const nurserySize = revitIfc || revitScene ? 32 : 0;
     const gcParameters = garbageCollectorParams(scratchDirectory ? nurserySize : 0, recordWorkers);
     const builder = !probe && isRevit(file.name)
       ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', gcParameters)
