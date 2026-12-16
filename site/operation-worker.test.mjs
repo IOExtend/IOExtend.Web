@@ -120,7 +120,7 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
     sourceGeometryWorkers: options.sourceGeometryWorkers, garbageCollector: options.garbageCollector,
   }, options.enableRecordWorkers);
   const result = messages.at(-1);
-  if (response.exitCode !== 0 || options.sceneFormats || options.expectFailure) return result;
+  if (response.exitCode !== 0 || options.sceneFormats || options.expectFailure || format === 'revit-version') return result;
   assert.ok(result?.file instanceof File, JSON.stringify(result));
   return slices;
 }
@@ -268,6 +268,43 @@ test('Revit IFC passes the page garbage collector settings to the runtime', asyn
   });
   assert.deepEqual(configuration, [['MONO_GC_PARAMS', 'nursery-size=64m'], ['RVTIO_COMPACT_FACE_ARCHIVE', '1']]);
 });
+
+for (const { name, file, format, scratchDirectory, garbageCollector, logs: expectedLogs, environment: expectedEnvironment } of [
+  {
+    name: 'version probe', file: 'model.rvt', format: 'revit-version', scratchDirectory: {},
+    garbageCollector: { heapLimit: 'none', nursery: '64' },
+    logs: [], environment: [],
+  },
+  {
+    name: 'Navisworks export', file: 'model.nwc', format: 'ifc', scratchDirectory: {},
+    garbageCollector: { heapLimit: 'none', nursery: '64' },
+    logs: [], environment: [],
+  },
+  {
+    name: 'Revit operation with an empty setting', file: 'model.rvt', format: 'html',
+    garbageCollector: { heapLimit: 'none' },
+    logs: ['MONO_GC_PARAMS='], environment: [],
+  },
+  {
+    name: 'Revit operation', file: 'model.rvt', format: 'ifc', scratchDirectory: {},
+    garbageCollector: { heapLimit: 'none', nursery: '64' },
+    logs: ['MONO_GC_PARAMS=nursery-size=64m'],
+    environment: [['MONO_GC_PARAMS', 'nursery-size=64m'], ['RVTIO_COMPACT_FACE_ARCHIVE', '1']],
+  },
+]) {
+  test(`logs the garbage collector settings for a ${name}`, async t => {
+    const logs = [];
+    const configuration = [];
+    t.mock.method(console, 'info', (...args) => logs.push(args.join(' ')));
+    await run(t, file, format, MiB, undefined, undefined, {
+      scratchDirectory,
+      garbageCollector,
+      onEnvironmentVariable: (envName, value) => configuration.push([envName, value]),
+    });
+    assert.deepEqual(logs, expectedLogs);
+    assert.deepEqual(configuration, expectedEnvironment);
+  });
+}
 
 test('shows the kernel error when the CLI prints a report path afterward', async t => {
   const error = 'error: The target schema is missing a required class.';

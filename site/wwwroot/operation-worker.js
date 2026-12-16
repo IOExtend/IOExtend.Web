@@ -97,10 +97,13 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     }
 
     stage('runtime');
+    const appliesGcParameters = !probe && isRevit(file.name);
     const nurserySize = revitIfc ? 32 : revitScene ? 16 : 0;
-    const gcParameters = garbageCollectorParams(scratchDirectory ? nurserySize : 0, recordWorkers, garbageCollector);
-    if (garbageCollector) console.info(`MONO_GC_PARAMS=${gcParameters}`);
-    const builder = !probe && isRevit(file.name) && gcParameters
+    const gcParameters = appliesGcParameters
+      ? garbageCollectorParams(scratchDirectory ? nurserySize : 0, recordWorkers, garbageCollector)
+      : '';
+    if (appliesGcParameters && garbageCollector) console.info(`MONO_GC_PARAMS=${gcParameters}`);
+    const builder = appliesGcParameters && gcParameters
       ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', gcParameters)
       : dotnet;
     const exportBuilder = scratchDirectory && (revitIfc || revitScene)
