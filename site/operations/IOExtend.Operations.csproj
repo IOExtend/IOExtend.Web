@@ -62,7 +62,7 @@
     <PackageReference Include="IOScene.Formats" Version="0.1.0-preview.1" />
     <PackageReference Include="IOViewer" Version="0.3.1" Condition="'$(IOViewerSource)' == ''" />
     <ProjectReference Include="$(IOViewerSource)/src/IOViewer/IOViewer.csproj" Condition="'$(IOViewerSource)' != ''" />
-    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <Compile Include="../parallel/BrowserDecoders.cs" Condition="'$(RvtIOPartitionScratch)' != 'false'" />
     <Compile Include="../BrowserScratchStream.cs" Condition="'$(RvtIOPartitionScratch)' != 'false'" />
     <Compile Include="../ScratchPageStream.cs" Condition="'$(RvtIOPartitionScratch)' != 'false'" />
