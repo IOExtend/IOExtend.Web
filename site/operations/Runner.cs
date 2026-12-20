@@ -276,7 +276,9 @@ internal static partial class Runner
                 ReportTiming($"IFC processors: {Environment.ProcessorCount}");
                 var progress = new InlineProgress<RvtReadProgress>(update =>
                 {
-                    if (update.GeometryBlocks is { } blocks)
+                    if (update.Elements is int elements)
+                        ReportElementTable(elements);
+                    else if (update.GeometryBlocks is { } blocks)
                         ReportProgress("geometry-blocks", blocks.Completed, blocks.Total);
                     else
                         ReportProgress(update.Phase, update.Completed, update.Total);
@@ -287,8 +289,8 @@ internal static partial class Runner
                 {
                     var run = cli?.GetMethod("RunIfcWithScratch", BindingFlags.Static | BindingFlags.NonPublic)
                         ?? throw new InvalidOperationException("Не найден обработчик экспорта IFC с временным хранилищем.");
-                    using var archive = directScratch ? (Stream)new BrowserScratchStream(triangles: true) : OpenScratch("/scratch/export");
-                    Func<Stream> partitions = directScratch ? () => new BrowserScratchStream() : () => OpenScratch("/scratch/partitions");
+                    using var archive = directScratch ? OpenDirectScratch(triangles: true) : OpenScratch("/scratch/export");
+                    Func<Stream> partitions = directScratch ? () => OpenDirectScratch(triangles: false) : () => OpenScratch("/scratch/partitions");
                     exitCode = (int)run.Invoke(null, [args, partitions, archive, progress])!;
                 }
             }
@@ -320,6 +322,14 @@ internal static partial class Runner
 
 #if MODEL_EXPORT && RVT_PARTITION_SCRATCH
     private static FileStream OpenScratch(string path) => new(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 64 * 1024);
+
+    // The kernel makes millions of small reads and writes to its scratch, and each call to BrowserScratchStream crosses
+    // into JS. The page cache of the viewer's reader turns them into page transfers (see ScratchPageStream).
+    private const int DirectScratchPageBytes = 64 * 1024;
+    private const int DirectScratchPages = 64;
+
+    private static Stream OpenDirectScratch(bool triangles) =>
+        new ScratchPageStream(new BrowserScratchStream(triangles), DirectScratchPageBytes, DirectScratchPages);
 #endif
 
     private static string Failure(Exception error, string output, string diagnostics) =>
@@ -351,6 +361,10 @@ internal static partial class Runner
         [JSMarshalAs<JSType.Number>] long completed, [JSMarshalAs<JSType.Number>] long total);
 
 #if MODEL_EXPORT
+    // The host may end the read here, by throwing, when the element table says the model is too large for its memory plan.
+    [JSImport("reportElementTable", "operation")]
+    private static partial void ReportElementTable(int elements);
+
     private static string ExportScene(string tool, string[] args, bool directScratch, bool batch = false)
     {
         if (!batch && args.Length != 2) throw new ArgumentException("Не заданы пути к файлам.");
@@ -364,11 +378,13 @@ internal static partial class Runner
         {
             ReadProgress = new InlineProgress<RvtReadProgress>(update =>
             {
+                if (update.Elements is int elements)
+                    ReportElementTable(elements);
 #if RVT_PARTITION_SCRATCH
-                if (update.GeometryBlocks is { } blocks)
+                else if (update.GeometryBlocks is { } blocks)
                     ReportProgress("geometry-blocks", blocks.Completed, blocks.Total);
-                else
 #endif
+                else
                     ReportProgress(update.Phase, update.Completed, update.Total);
             }),
 #if RVT_PARTITION_SCRATCH
@@ -381,9 +397,9 @@ internal static partial class Runner
         if (directScratch)
         {
             options.ModelKey = Path.GetFileName(input);
-            options.CreatePartitionScratch = () => new BrowserScratchStream();
+            options.CreatePartitionScratch = () => OpenDirectScratch(triangles: false);
             using var source = File.OpenRead(input);
-            using var archive = new BrowserScratchStream(triangles: true);
+            using var archive = OpenDirectScratch(triangles: true);
             var scene = RvtSceneReader.ReadStream(source, options, archive);
             string response = WriteSceneResults(scene.Document, scene.Diagnostics, args, batch);
             ReportTiming("OPFS scene export");
@@ -420,14 +436,17 @@ internal static partial class Runner
 
     private static void WriteScene(SceneDocument document, string output)
     {
-        using var stream = File.Create(output);
+        // Each file write crosses into JavaScript and may write directly to OPFS.
+        const int bufferSize = 64 * 1024;
+        using var stream = File.Create(output, bufferSize);
         switch (Path.GetExtension(output))
         {
             case ".glb":
                 GlbSceneWriter.Write(document, stream);
                 break;
             case ".obj":
-                using (var writer = new StreamWriter(stream)) ObjSceneWriter.Write(document, writer);
+                using (var writer = new StreamWriter(stream, encoding: null, bufferSize: bufferSize))
+                    ObjSceneWriter.Write(document, writer);
                 break;
             case ".html":
                 HtmlViewerExporter.Export(document, stream);

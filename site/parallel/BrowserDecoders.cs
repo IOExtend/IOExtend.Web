@@ -2,13 +2,52 @@
 using System.Runtime.InteropServices.JavaScript;
 using RvtIO;
 
+#if MODEL_EXPORT
+internal static partial class Runner
+#else
 internal static partial class Program
+#endif
 {
     [JSExport]
+#if FAST_RVT_READER || PARALLEL_RVT_READER
     internal static void EnableBrowserPartitionInflate() => RvtFileReader.BrowserInflatePartitionMembers = InflatePartitionMembers;
+#else
+    internal static void EnableBrowserPartitionInflate() => RvtFileReader.BrowserInflatePartitionMembersInto = InflatePartitionMembers;
+#endif
 
+#if PARALLEL_RVT_READER
     [JSImport("inflatePartitionMembers", "viewer")]
     private static partial byte[] InflatePartitionMembers(byte[] input);
+#else
+#if MODEL_EXPORT
+    private const string PartitionModule = "operation";
+#else
+    private const string PartitionModule = "viewer";
+#endif
+
+#if FAST_RVT_READER
+    private static byte[] InflatePartitionMembers(byte[] input)
+    {
+        int length = InflatePacket(input);
+        if (length is <= 0 or > 32 * 1024 * 1024) return [];
+        var output = GC.AllocateUninitializedArray<byte>(length);
+        return CopyInflatedPacket(output) ? output : [];
+    }
+#else
+    private static bool InflatePartitionMembers(Span<byte> input, Span<byte> output)
+    {
+        int length = InflatePacket(input);
+        // Copy consumes the pending reply and closes the pool on a size mismatch.
+        return length > 0 && CopyInflatedPacket(output) && length == output.Length;
+    }
+#endif
+
+    [JSImport("inflatePartitionMembers", PartitionModule)]
+    private static partial int InflatePacket([JSMarshalAs<JSType.MemoryView>] Span<byte> input);
+
+    [JSImport("copyInflatedPacket", PartitionModule)]
+    private static partial bool CopyInflatedPacket([JSMarshalAs<JSType.MemoryView>] Span<byte> output);
+#endif
 
 #if PARALLEL_RVT_READER
     [JSExport]

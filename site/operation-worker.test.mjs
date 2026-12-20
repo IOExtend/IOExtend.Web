@@ -16,7 +16,9 @@ test('increases the downgrade record pool for large models on a wide host', t =>
   t.mock.getter(globalThis, 'navigator', () => hardware);
 
   assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 8);
-  assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB - 1), 4);
+  assert.equal(eligibleRecordWorkerCount(true, 128 * MiB), 8);
+  assert.equal(eligibleRecordWorkerCount(true, 128 * MiB - 1), 4);
+  assert.equal(eligibleRecordWorkerCount(true, 64 * MiB - 1), 0);
   hardware.hardwareConcurrency = 23;
   assert.equal(eligibleRecordWorkerCount(true, 1024 * MiB), 4);
   hardware.deviceMemory = 4;
@@ -76,6 +78,9 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
     async getAssemblyExports() {
       return {
         Runner: {
+          EnableBrowserPartitionInflate: options.enableInflate,
+          RunRevitSceneWithDirectScratch: options.runWithScratch,
+          RunIfcWithScratch: options.runWithScratch,
           EnableSourceGeometryQueue: options.enableGeometry,
           EnableSourceNameQueue: options.enableNames,
           ReadRevitVersion(path) {
@@ -117,12 +122,77 @@ async function run(t, name, format, size, readInput, response = { exitCode: 0, o
   await runOperation(dotnet, {
     file, format, target: options.target, targetProfile: options.targetProfile, allowLoss: options.allowLoss,
     scratchDirectory: options.scratchDirectory, sceneFormats: options.sceneFormats,
-    sourceGeometryWorkers: options.sourceGeometryWorkers, garbageCollector: options.garbageCollector,
+    sourceGeometryWorkers: options.sourceGeometryWorkers, garbageCollector: options.garbageCollector, relaxedGc: options.relaxedGc,
   }, options.enableRecordWorkers);
   const result = messages.at(-1);
   if (response.exitCode !== 0 || options.sceneFormats || options.expectFailure || format === 'revit-version') return result;
   assert.ok(result?.file instanceof File, JSON.stringify(result));
   return slices;
+}
+
+for (const [format, ready, isolated, failRead] of [
+  ['html', true, true, false],
+  ['ifc', true, true, true],
+  ['obj', false, true, false],
+  ['glb', true, false, false],
+]) {
+  test(`partition workers for ${format} respect isolation, startup and cleanup`, async t => {
+    let started = 0, terminated = 0, enabled = false, ran = false, imports;
+    class PartitionWorker {
+      postMessage(message) {
+        assert.equal(message, 'ready-check');
+        started++;
+        this.onmessage({ data: { ready } });
+      }
+      terminate() { terminated++; }
+    }
+    class ScratchFile {
+      async createSyncAccessHandle() { return { close() {} }; }
+    }
+    for (const [name, value] of Object.entries({
+      crossOriginIsolated: isolated, Worker: PartitionWorker, FileSystemFileHandle: ScratchFile,
+    })) {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+      t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
+      Object.defineProperty(globalThis, name, { configurable: true, value });
+    }
+    t.mock.getter(globalThis, 'navigator', () => ({ hardwareConcurrency: 8 }));
+    const hook = registerHooks({
+      resolve(specifier, context, next) {
+        return next(specifier === './partition-inflate.js'
+          ? new URL('./parallel/partition-inflate.js', import.meta.url).href : specifier, context);
+      },
+    });
+    t.after(() => hook.deregister());
+
+    const result = await run(t, 'model.RVT', format, MiB, undefined, undefined, {
+      scratchDirectory: { getFileHandle: async () => new ScratchFile() },
+      getHeap: () => new Uint8Array(1),
+      onImports(value) { imports = value; },
+      enableInflate() { enabled = true; },
+      expectFailure: failRead,
+      runWithScratch() {
+        ran = true;
+        if (enabled) {
+          assert.equal(typeof imports.inflatePartitionMembers, 'function');
+          assert.equal(typeof imports.copyInflatedPacket, 'function');
+        }
+        if (failRead) throw new Error('Read failed');
+        imports.reportProgress('class-schema');
+        if (enabled) {
+          assert.equal(imports.inflatePartitionMembers({ length: 0 }), 0);
+          assert.equal(imports.copyInflatedPacket(new Uint8Array()), false);
+        }
+        assert.equal(terminated, started);
+        return JSON.stringify({ exitCode: 0, output: '', diagnostics: '' });
+      },
+    });
+    if (failRead) assert.equal(result.error, 'Read failed');
+    assert.ok(ran);
+    assert.equal(started, isolated ? 4 : 0);
+    assert.equal(enabled, ready && isolated);
+    assert.equal(terminated, started);
+  });
 }
 
 test('reads an IFC input across 2 GiB, reuses the last window and handles the file end', async t => {
@@ -133,14 +203,15 @@ test('reads an IFC input across 2 GiB, reuses the last window and handles the fi
     assert.deepEqual(read(size - 3, 8), Array.from({ length: 3 }, (_, i) => (size - 3 + i) % 251));
     assert.deepEqual(read(size, 8), []);
   });
-  assert.deepEqual(slices, [[boundary - 4 * MiB, boundary], [boundary, size]]);
+  assert.deepEqual(slices, [[boundary - 64 * 1024, boundary], [boundary, size]]);
 });
 
-test('Revit IFC with parameters keeps four 4 MiB windows and evicts the least recently used', async t => {
+test('Revit IFC evicts the least recently used window and reloads just one page after a seek', async t => {
   const slices = await run(t, 'model.rfa', 'ifc-parameters', 24 * MiB, read => {
     for (const start of [0, 4, 8, 12, 0, 16, 4]) read(start * MiB, 1);
   });
-  assert.deepEqual(slices, [0, 4, 8, 12, 16, 4].map(start => [start * MiB, (start + 4) * MiB]));
+  const sequential = [0, 4, 8, 12, 16].map(start => [start * MiB, (start + 4) * MiB]);
+  assert.deepEqual(slices, [...sequential, [4 * MiB, 4 * MiB + 64 * 1024]]);
 });
 
 test('Navisworks IFC keeps the smaller input window', async t => {
@@ -175,7 +246,14 @@ for (const format of ['html', 'glb', 'obj']) {
   });
 }
 
-test('Revit HTML export lends its current heap to the name workers', async t => {
+for (const format of ['html', 'ifc', 'ifc-parameters']) {
+  test(`Revit ${format} export lends its current heap to the name workers`, t => exerciseGeometryPool(t, format));
+}
+
+test('Revit IFC export continues locally if the geometry worker cannot start', t =>
+  exerciseGeometryPool(t, 'ifc', true));
+
+async function exerciseGeometryPool(t, format, failStartup = false) {
   const previousIsolation = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
   const previousWorker = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
   Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: true });
@@ -189,6 +267,7 @@ test('Revit HTML export lends its current heap to the name workers', async t => 
   Object.defineProperty(globalThis, 'Worker', { configurable: true, value: class {
     postMessage(message) {
       if (message.slot) {
+        if (failStartup) return this.onerror();
         this.slot = message.slot;
         this.onmessage({ data: { ready: true } });
       } else if (message.nameIds) {
@@ -206,14 +285,23 @@ test('Revit HTML export lends its current heap to the name workers', async t => 
   let heap = Uint8Array.of(0, 41);
   let imports;
   let capacity;
-  await run(t, 'model.rvt', 'html', MiB, undefined, undefined, {
+  let geometryCapacity;
+  const warnings = failStartup && t.mock.method(console, 'warn', () => {});
+  await run(t, 'model.rvt', format, MiB, undefined, undefined, {
     scratchDirectory: {},
     sourceGeometryWorkers: 4,
-    enableGeometry() {},
+    enableGeometry(count) { geometryCapacity = count; },
     enableNames(count) { capacity = count; },
     getHeap: () => heap,
     onImports(value) { imports = value; },
     onRun() {
+      if (failStartup) {
+        assert.equal(geometryCapacity, undefined);
+        assert.equal(capacity, undefined);
+        assert.match(warnings.mock.calls[0].arguments[0], /geometry worker pool/);
+        return;
+      }
+      assert.equal(geometryCapacity, 1);
       assert.equal(capacity, 1);
       heap = Uint8Array.of(0, 42);
       assert.ok(imports.nameConfigure(Uint8Array.of(1, 0, 0, 0), true));
@@ -222,7 +310,7 @@ test('Revit HTML export lends its current heap to the name workers', async t => 
       imports.nameStop();
     },
   });
-});
+}
 
 for (const [format, withScratch, parameters] of [
   ['html', true, 'soft-heap-limit=512m,nursery-size=32m'],
@@ -306,6 +394,79 @@ for (const { name, file, format, scratchDirectory, garbageCollector, logs: expec
   });
 }
 
+for (const [format, relaxedGc, withScratch, parameters] of [
+  ['html', true, true, 'soft-heap-limit=2048m,nursery-size=64m'],
+  ['glb', true, true, 'soft-heap-limit=2048m,nursery-size=64m'],
+  ['obj', true, true, 'soft-heap-limit=2048m,nursery-size=64m'],
+  ['html', false, true, 'soft-heap-limit=512m,nursery-size=32m'],
+  ['html', undefined, true, 'soft-heap-limit=512m,nursery-size=32m'],
+  ['html', true, false, 'soft-heap-limit=512m'],
+  ['ifc', true, true, 'soft-heap-limit=512m,nursery-size=32m'],
+]) {
+  test(`Revit ${format} with relaxed collector ${relaxedGc} and scratch storage ${withScratch} uses ${parameters}`, async t => {
+    const configuration = [];
+    await run(t, 'model.rvt', format, MiB, undefined, undefined, {
+      relaxedGc,
+      scratchDirectory: withScratch ? {} : undefined,
+      onEnvironmentVariable: (name, value) => configuration.push([name, value]),
+    });
+    assert.deepEqual(configuration[0], ['MONO_GC_PARAMS', parameters]);
+  });
+}
+
+test('a Revit scene export with a small element table stays on the relaxed collector', async t => {
+  let imports;
+  const result = await run(t, 'model.rvt', 'html', MiB, undefined, undefined, {
+    relaxedGc: true,
+    scratchDirectory: {},
+    onImports(value) { imports = value; },
+    onRun: () => imports.reportElementTable(152_655),
+  });
+  assert.ok(Array.isArray(result));
+});
+
+for (const failure of ['throws', 'returns']) {
+  test(`a Revit scene export with a large element table asks the caller for the strict collector when the kernel ${failure}`, async t => {
+    let imports;
+    const result = await run(t, 'model.rvt', 'html', MiB, undefined,
+      failure === 'returns' ? { exitCode: 1, output: '', diagnostics: '', error: 'stopped' } : undefined, {
+        relaxedGc: true,
+        scratchDirectory: {},
+        expectFailure: true,
+        onImports(value) { imports = value; },
+        onRun() {
+          try { imports.reportElementTable(442_744); }
+          catch (error) { if (failure === 'throws') throw error; }
+        },
+      });
+    assert.deepEqual(result, { restartStrict: true });
+  });
+}
+
+test('the strict collector ignores the element table', async t => {
+  let imports;
+  const result = await run(t, 'model.rvt', 'html', MiB, undefined, undefined, {
+    relaxedGc: false,
+    scratchDirectory: {},
+    onImports(value) { imports = value; },
+    onRun: () => imports.reportElementTable(10_000_000),
+  });
+  assert.ok(Array.isArray(result));
+});
+
+for (const [relaxedGc, expected] of [
+  [true, { restartStrict: true }],
+  [false, { error: 'Arg_OutOfMemoryException', localized: undefined, diagnostics: '' }],
+]) {
+  test(`a Revit scene export that runs out of memory with relaxed collector ${relaxedGc}`, async t => {
+    const result = await run(t, 'model.rvt', 'html', MiB, undefined,
+      { exitCode: 1, output: '', diagnostics: '', error: 'Arg_OutOfMemoryException' }, {
+        relaxedGc,
+        scratchDirectory: {},
+      });
+    assert.deepEqual(result, expected);
+  });
+}
 test('shows the kernel error when the CLI prints a report path afterward', async t => {
   const error = 'error: The target schema is missing a required class.';
   const diagnostics = `${error}\nReport written to /result/downgrade.json\n`;

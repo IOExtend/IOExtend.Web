@@ -1,6 +1,8 @@
 import './reader-host.js';
 import { dotnet } from './_framework/dotnet.js';
 import * as profile from './reader-profile.js';
+import { relaxedGcElementLimit, relaxedGcParams } from './relaxed-gc.js';
+import { createInputReader } from './input-reader.js';
 import { bufferScratchFile, cacheSceneScratch } from './reader-scratch.js';
 import { viewerTheme } from './viewer-theme.js';
 
@@ -11,7 +13,6 @@ const memoryError = /garbage collector could not allocate|failed to allocate mem
 // Release versions of Mono can report the eglib allocation failure with its text stripped.
 const monoAllocatorError = /\[MONO\] [^\r\n]*\/eglib\/gmem\.c:\d+ <disabled>/;
 const runtimeTrap = /memory access out of bounds/;
-const inputCacheBytes = 16 * 1024 * 1024;
 const scratchCacheBytes = 512 * 1024 * 1024;
 const localizedErrors = new Set([
   'emptyFile', 'chooseRvtNwc', 'view.noGeometry', 'view.pageFailed',
@@ -64,6 +65,7 @@ self.onmessage = async ({ data }) => {
   let geometry;
   let partitionInflater;
   let exhaustedMemory = false;
+  let restartStrict = false;
   let exhaustedStorage = false;
   let trapped = false;
   let loadingRuntime = false;
@@ -83,10 +85,12 @@ self.onmessage = async ({ data }) => {
   };
 
   let result;
+  let relaxed = false;
   try {
     const isRvt = /\.rvt$/i.test(file.name);
     if (parallel && isRvt && crossOriginIsolated) decoders = parallel.createDecoders(dotnet);
     const revit = /\.(?:rvt|rfa)$/i.test(file.name);
+    relaxed = data.relaxedGc === true && isRvt && pooledGc && !threaded;
     if (scratchDirectory && globalThis.FileSystemFileHandle?.prototype.createSyncAccessHandle) {
       try {
         const budget = revit && pooledGc ? { available: scratchCacheBytes } : null;
@@ -106,15 +110,25 @@ self.onmessage = async ({ data }) => {
     let triangles = 0;
     let html;
     let failure;
-    const inputWindowSize = (revit ? 4096 : 64) * 1024;
-    const inputWindowCount = inputCacheBytes / inputWindowSize;
-    const inputWindows = new Map();
     let totalInputBytes = 0;
     let maxWindowBytes = 0;
     let lastLoggedPercent = -1;
     let checkingContainer = true;
     let nextContainerReport = 0;
     const fileReader = new FileReaderSync();
+    const readInput = createInputReader(file, fileReader, revit, length => {
+      totalInputBytes += length;
+      maxWindowBytes = Math.max(maxWindowBytes, length);
+      if (checkingContainer && performance.now() >= nextContainerReport) {
+        nextContainerReport = performance.now() + 500;
+        self.postMessage({ progress: { percent: 5, key: 'view.checkBytes', completed: totalInputBytes / (1024 * 1024) } });
+      }
+    }, revit && pooledGc && scratch.length === 2 ? scratchCacheBytes : 0);
+    function finishContainer() {
+      if (!checkingContainer) return;
+      checkingContainer = false;
+      readInput.finishContainer();
+    }
     loadingRuntime = true;
     if (threaded) {
       dotnet.withEnvironmentVariable('DOTNET_PROCESSOR_COUNT', String(Math.min(4, navigator.hardwareConcurrency || 1)));
@@ -123,7 +137,7 @@ self.onmessage = async ({ data }) => {
     }
     // Mono's WebAssembly heap cannot shrink. Collect temporary RVT decode data before growing it.
     const runtime = revit
-      ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', rvtGcParams)
+      ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', relaxed ? relaxedGcParams : rvtGcParams)
       : dotnet;
     if (revit && scratch.length === 2) runtime.withEnvironmentVariable('RVTIO_COMPACT_FACE_ARCHIVE', '1');
     if (isRvt && scratch.length === 2 && crossOriginIsolated && !threaded && !decoders &&
@@ -139,7 +153,7 @@ self.onmessage = async ({ data }) => {
       }
     }
     if (isRvt && scratch.length === 2 && crossOriginIsolated && !threaded && !decoders &&
-        profile.parallelSourceGeometry === true && sourceGeometryWorkers === 4) {
+        profile.parallelSourceGeometry === true && sourceGeometryWorkers > 0) {
       const capacity = Math.min(sourceGeometryWorkers, (navigator.hardwareConcurrency || 1) - 1);
       if (capacity > 0) {
         try {
@@ -163,6 +177,7 @@ self.onmessage = async ({ data }) => {
       const bytes = localHeapViewU8().subarray(start, start + count);
       if (!handle || bytes.length !== count) throw new Error('view.scratchFailed');
       if (!writing) return handle.read(bytes, { at: offset });
+      if (checkingContainer) finishContainer();
       let written;
       try {
         written = handle.write(bytes, { at: offset });
@@ -180,9 +195,18 @@ self.onmessage = async ({ data }) => {
     }
     setModuleImports('viewer', {
       ...decoders?.imports,
-      ...(partitionInflater && { inflatePartitionMembers: partitionInflater.inflate }),
+      ...(partitionInflater && {
+        inflatePartitionMembers: partitionInflater.inflate,
+        copyInflatedPacket: partitionInflater.copyReply,
+      }),
       updateGcProfile(phase, total) {
         if (phase === 'build-model' && total > 0) setSgenPool(1);
+      },
+      reportElementTable(elements) {
+        console.debug('IOExtend gc profile', JSON.stringify({ relaxed, elements, limit: relaxedGcElementLimit }));
+        if (!relaxed || elements <= relaxedGcElementLimit) return;
+        restartStrict = true;
+        throw new Error('view.heavyModel');
       },
       scratchTransfer: transfer.bind(null, 0),
       triangleTransfer: transfer.bind(null, 1),
@@ -207,37 +231,18 @@ self.onmessage = async ({ data }) => {
         console.debug('IOExtend scene', JSON.stringify({ elements, instances, geometries, warnings, errors }));
       },
       readRange(offset, destination) {
-        let copied = 0;
-        while (copied < destination.length) {
-          const start = Math.floor(offset / inputWindowSize) * inputWindowSize;
-          let fileWindow = inputWindows.get(start);
-          if (fileWindow === undefined) {
-            const end = Math.min(start + inputWindowSize, file.size);
-            fileWindow = new Uint8Array(fileReader.readAsArrayBuffer(file.slice(start, end)));
-            if (fileWindow.length !== end - start) throw new Error('view.rangeRead');
-            if (inputWindows.size === inputWindowCount) inputWindows.delete(inputWindows.keys().next().value);
-            totalInputBytes += fileWindow.length;
-            maxWindowBytes = Math.max(maxWindowBytes, fileWindow.length);
-            if (checkingContainer && performance.now() >= nextContainerReport) {
-              nextContainerReport = performance.now() + 500;
-              self.postMessage({ progress: { percent: 5, key: 'view.checkBytes', completed: totalInputBytes / (1024 * 1024) } });
-            }
-          } else {
-            inputWindows.delete(start);
-          }
-          inputWindows.set(start, fileWindow);
-          const inside = offset - start;
-          const length = Math.min(destination.length - copied, fileWindow.length - inside);
-          if (length <= 0) throw new Error('view.outOfRange');
-          destination.set(fileWindow.subarray(inside, inside + length), copied);
-          copied += length;
-          offset += length;
-        }
+        if (offset < 0 || destination.length > file.size - offset) throw new Error('view.outOfRange');
+        if (!readInput(offset, destination, 0, destination.length)) throw new Error('view.rangeRead');
       },
       reportProgress(percent, key, completed, total) {
-        if (key === 'phase.class-schema') partitionInflater?.close();
+        if (key === 'phase.class-schema') {
+          partitionInflater?.close();
+          // Element records and source geometry also allocate major heap blocks.
+          // Group them before those passes grow the non-shrinking WASM heap.
+          if (pooledGc) setSgenPool(1);
+        }
         if (key === 'phase.element-properties') decoders?.retireIdleDecoders();
-        checkingContainer = false;
+        finishContainer();
         if (key === 'view.geometry') {
           console.debug('IOExtend geometry', JSON.stringify({ key, completed, total, wasmBytes: localHeapViewU8().byteLength }));
         }
@@ -288,6 +293,10 @@ self.onmessage = async ({ data }) => {
     else if (localizedErrors.has(detail))
       result = { localized: { key: detail } };
     else result = detail ? { error: detail } : { localized: { key: 'processFailed' } };
+    if (relaxed && !exhaustedStorage && (restartStrict || outOfMemory)) {
+      console.debug('IOExtend gc profile', JSON.stringify({ restart: restartStrict ? 'heavy' : 'memory' }));
+      result = { restartStrict: true, ...result };
+    }
     if (threaded && !exhaustedStorage)
       result.retryable = loadingRuntime || outOfMemory || trapped || error?.parallelFailure === true ||
         error instanceof WebAssembly.RuntimeError || runtimeTrap.test(detail ?? '');

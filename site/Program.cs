@@ -69,9 +69,8 @@ internal static partial class Program
 
         string extension = Path.GetExtension(name).ToLowerInvariant();
         bool revit = extension is ".rvt" or ".rfa";
-        using var stream = new BrowserFileStream(length);
-        using var triangleScratch = revit && useScratch
-            ? new BufferedStream(new BrowserScratchStream(triangles: true), 64 * 1024) : null;
+        using var stream = new BrowserFileStream(length, ReadRange, cacheSectors: revit && useScratch);
+        using var triangleScratch = revit && useScratch ? OpenReaderScratch(triangles: true) : null;
         var (scene, diagnostics) = extension switch
         {
             ".rvt" or ".rfa" => ReadRvt(stream, name, triangleScratch, earlyPreview),
@@ -134,6 +133,16 @@ internal static partial class Program
     }
 #endif
 
+    // The reader appends to its scratch, extends reserved slots of many records in turn and reads back at random, and
+    // every call to the scratch stream crosses into JS. A 64 KiB BufferedStream reads its whole buffer for each small
+    // read it misses and writes out what it holds whenever the reader moves elsewhere; a few cached pages keep both
+    // the calls and the bytes moved far lower (see ScratchPageStream).
+    private const int ReaderScratchPageBytes = 64 * 1024;
+    private const int ReaderScratchPages = 64;
+
+    private static Stream OpenReaderScratch(bool triangles) =>
+        new ScratchPageStream(new BrowserScratchStream(triangles), ReaderScratchPageBytes, ReaderScratchPages);
+
     private static (SceneDocument, IReadOnlyList<SceneDiagnostic>) ReadRvt(Stream stream, string name, Stream? triangleScratch,
         bool earlyPreview)
     {
@@ -159,7 +168,7 @@ internal static partial class Program
                 }
                 ReportRvtMeshProgress(update);
             }),
-            CreatePartitionScratch = triangleScratch == null ? null : () => new BufferedStream(new BrowserScratchStream(), 64 * 1024),
+            CreatePartitionScratch = triangleScratch == null ? null : () => OpenReaderScratch(triangles: false),
 #endif
         };
 #if RVT_PARTITION_SCRATCH
@@ -202,7 +211,12 @@ internal static partial class Program
         // Stage ranges approximate overall work. Only the counters within a stage are measured.
         switch (update.Phase)
         {
-            case "metadata": ReportProgress(8, "view.metadata"); break;
+            case "metadata":
+                ReportProgress(8, "view.metadata");
+#if POOLED_BROWSER_GC && !FAST_RVT_READER
+                if (update.Elements is int elements) ReportElementTable(elements);
+#endif
+                break;
             case "partitions":
                 ReportProgress(Within(10, 19, update), "view.partitions", update.Completed, update.Total);
                 break;
@@ -281,6 +295,13 @@ internal static partial class Program
     private static partial void UpdateGcProfile(string phase, [JSMarshalAs<JSType.Number>] long total);
 #endif
 
+#if POOLED_BROWSER_GC && !FAST_RVT_READER
+    // Only the main reader can restart with a stricter heap. The fast reader's
+    // progress schema has no element count.
+    [JSImport("reportElementTable", "viewer")]
+    private static partial void ReportElementTable(int elements);
+#endif
+
     private static double ToMiB(long bytes) => bytes / (1024d * 1024d);
 
     private static int Within(int start, int end, RvtReadProgress update) => update.Total == 0
@@ -303,6 +324,11 @@ internal static partial class Program
     {
         public void Report(T value) => report(value);
     }
+
+    [JSImport("readRange", "viewer")]
+    private static partial void ReadRange(
+        [JSMarshalAs<JSType.Number>] long offset,
+        [JSMarshalAs<JSType.MemoryView>] Span<byte> destination);
 
     [JSImport("reportProgress", "viewer")]
     private static partial void ReportProgress(int percent, string key, double completed = 0, double total = 0);

@@ -56,10 +56,15 @@ export async function inflatePartitionMember(source, job, output) {
 
 export function createPartitionInflater(capacity) {
   const workers = [];
-  const empty = new Uint8Array();
+  // Only the shared buffers survive an import. A MemoryView is valid for one synchronous call.
+  let packed, unpacked, reply;
+  function reserve(bytes, length) {
+    return bytes?.length >= length ? bytes : new Uint8Array(new SharedArrayBuffer(length));
+  }
   function close() {
     for (const worker of workers) worker.terminate();
     workers.length = 0;
+    packed = unpacked = reply = undefined;
   }
   const starting = [];
   try {
@@ -88,12 +93,16 @@ export function createPartitionInflater(capacity) {
   });
 
   function inflate(input) {
-    if (workers.length === 0) return empty;
+    if (workers.length === 0) return 0;
     try {
-      const { jobs, outputLength } = planPartitionInflation(input);
-      const source = new Uint8Array(new SharedArrayBuffer(input.length));
-      source.set(input);
-      const output = new Uint8Array(new SharedArrayBuffer(outputLength));
+      if (reply || !Number.isInteger(input.length) || input.length < 4 || input.length > inflateBudget)
+        throw new Error('Invalid partition gzip packet.');
+      packed = reserve(packed, input.length);
+      const source = packed.subarray(0, input.length);
+      input.copyTo(source);
+      const { jobs, outputLength } = planPartitionInflation(source);
+      unpacked = reserve(unpacked, outputLength);
+      const output = unpacked.subarray(0, outputLength);
       const active = Math.min(workers.length, jobs.length);
       // The worker owning the reader can wait without blocking the page's main thread.
       const state = new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT));
@@ -107,15 +116,32 @@ export function createPartitionInflater(capacity) {
           throw new Error('Partition inflation timed out.');
         pending = Atomics.load(state, 1);
       }
-      if (Atomics.load(state, 2) !== 0) throw new Error('A partition member could not be inflated.');
-      const result = output.slice();
-      console.debug('IOExtend paged inflate', jobs.length, input.length, result.length, Math.round(performance.now() - started));
-      return result;
+      // Workers release their slots after the last output write. Never reuse a failed batch's storage.
+      if (pending || Atomics.load(state, 2)) throw new Error('A partition member could not be inflated.');
+      reply = output;
+      console.debug('IOExtend paged inflate', jobs.length, input.length, outputLength, Math.round(performance.now() - started));
+      return outputLength;
     } catch (error) {
       console.warn('IOExtend paged inflate fallback', error);
       close();
-      return empty;
+      return 0;
     }
   }
-  return { ready, inflate, close };
+
+  function copyReply(output) {
+    if (!reply || reply.length !== output.length) {
+      close();
+      return false;
+    }
+    try {
+      output.set(reply);
+      reply = undefined;
+      return true;
+    } catch (error) {
+      console.warn('IOExtend paged inflate fallback', error);
+      close();
+      return false;
+    }
+  }
+  return { ready, inflate, copyReply, close };
 }
