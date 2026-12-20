@@ -1,6 +1,5 @@
 #if RVT_PARTITION_SCRATCH
 using System.Runtime.InteropServices.JavaScript;
-using System.Runtime.InteropServices;
 using RvtIO;
 using RvtIO.Parsing;
 
@@ -11,6 +10,7 @@ internal static partial class Program
 #endif
 {
     private const string WallGeometryMode = "";
+    private const string ParameterMode = "parameters";
     private static Func<byte[], byte[]>? decodeGeometry;
     private static BrowserNameScan.Worker? nameWorker;
 
@@ -24,6 +24,8 @@ internal static partial class Program
                 ? new GeometryQueue(capacity) : null;
         BrowserPendingGeometry.QueueFactory = () =>
             ConfigureGeometryQueue(null, false) ? new GeometryQueue(capacity) : null;
+        RvtFileReader.BrowserParameterQueueFactory = () =>
+            ConfigureGeometryQueue(ParameterMode, false) ? new GeometryQueue(capacity, keepPool: true) : null;
         RvtFileReader.BrowserWallGeometryQueueFactory = () =>
             ConfigureGeometryQueue(WallGeometryMode, false) ? new GeometryQueue(capacity) : null;
     }
@@ -33,6 +35,7 @@ internal static partial class Program
         decodeGeometry = schema switch
         {
             null => BrowserPendingGeometry.DecodeWorkerBatch,
+            ParameterMode => RvtFileReader.DecodeQueuedBrowserParameters,
             WallGeometryMode => RvtFileReader.DecodeBrowserWallGeometryPacket,
             _ => new BrowserSourceGeometry.Worker(TfSchemaReader.ReadJson(schema), includeDetailLevels).Decode,
         };
@@ -46,31 +49,35 @@ internal static partial class Program
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(capacity, 8);
-        BrowserNameScan.QueueFactory = (ids, namesAndCaptionsOnly) =>
-            ConfigureNameQueue(MemoryMarshal.AsBytes(ids.ToArray().AsSpan()).ToArray(), namesAndCaptionsOnly)
+        BrowserNameScan.IndexedQueueFactory = (ids, namesAndCaptionsOnly) =>
+            ConfigureNameQueue(ids, namesAndCaptionsOnly)
                 ? new NameQueue(capacity) : null;
     }
 
     [JSExport]
     internal static void ConfigureSourceNameWorker(byte[] ids, bool namesAndCaptionsOnly)
     {
-        if (ids.Length % sizeof(uint) != 0) throw new InvalidDataException("Truncated Revit name scan index.");
         decodeGeometry = null;
-        nameWorker = new(MemoryMarshal.Cast<byte, uint>(ids.AsSpan()).ToArray().ToHashSet(), namesAndCaptionsOnly);
+        nameWorker = BrowserNameScan.Worker.FromIndex(ids, namesAndCaptionsOnly);
     }
 
     [JSExport]
     internal static byte[] ScanSourceNames(byte[] input) =>
         (nameWorker ?? throw new InvalidOperationException("The name worker has no element index.")).Scan(input);
 
-    private sealed class GeometryQueue(int capacity) : BrowserSourceGeometry.IQueue
+    // The pool takes finished replies out of its slots and holds packets that wait for a worker, so a consumer can have
+    // this many packets outstanding for each worker.
+    private const int QueueDepth = 3;
+
+    private sealed class GeometryQueue(int capacity, bool keepPool = false) : BrowserSourceGeometry.IQueue
     {
         private const int MaxReplyLength = 16 * 1024 * 1024 + 16;
         private byte[] reply = [];
 
-        public int Capacity { get; } = capacity;
+        public int Capacity { get; } = capacity * QueueDepth;
         public int Submit(Span<byte> packet) => SubmitGeometryPacket(packet);
         public byte[] Collect(int ticket) => CollectGeometryPacket(ticket);
+        public bool IsPending(int ticket) => GeometryPending(ticket);
 
         public ReadOnlyMemory<byte> CollectBuffered(int ticket)
         {
@@ -81,12 +88,16 @@ internal static partial class Program
             return CopyGeometryReply(ticket, reply.AsSpan(0, length)) ? reply.AsMemory(0, length) : default;
         }
 
-        public void Dispose() => StopGeometryQueue();
+        public void Dispose()
+        {
+            // Parameter batches finish before the same workers recover geometry.
+            if (!keepPool) StopGeometryQueue();
+        }
     }
 
     private sealed class NameQueue(int capacity) : BrowserNameScan.IQueue
     {
-        public int Capacity { get; } = capacity;
+        public int Capacity { get; } = capacity * QueueDepth;
 
         public unsafe int Submit(ReadOnlySpan<byte> chunk)
         {
@@ -106,6 +117,9 @@ internal static partial class Program
 
     [JSImport("geometryCollect", "operation")]
     private static partial byte[] CollectGeometryPacket(int ticket);
+
+    [JSImport("geometryPending", "operation")]
+    private static partial bool GeometryPending(int ticket);
 
     [JSImport("geometryReplyLength", "operation")]
     private static partial int GetGeometryReplyLength(int ticket);

@@ -158,7 +158,7 @@ function runWorker(open, path, data, startupTimeout, idleTimeout) {
       }
       if (result?.error || result?.localized)
         settle(reject, Object.assign(new Error(result.error), {
-          localized: result.localized, retryable: result.retryable,
+          localized: result.localized, retryable: result.retryable, restartStrict: result.restartStrict,
         }));
       else if (result?.html || result?.triangles || result?.files) settle(resolve, result);
     };
@@ -330,11 +330,26 @@ async function openFile(file) {
     if (!result) {
       scratchDirectory = await prepareScratch(open);
       const earlyPreview = earlyGeometryEnabled && /\.rvt$/i.test(file.name);
+      const readerData = relaxedGc => ({
+        file, scratchDirectory, earlyPreview, relaxedGc,
+        sourceGeometryWorkers: readerPath === './reader.js' ? sourceGeometryWorkers : 0,
+      });
       try {
-        result = await runWorker(open, readerPath, {
-          file, scratchDirectory, earlyPreview,
-          sourceGeometryWorkers: readerPath === './reader.js' ? sourceGeometryWorkers : 0,
-        }, readerStartupTimeout);
+        try {
+          result = await runWorker(open, readerPath, readerData(readerPath === './reader.js'), readerStartupTimeout);
+        } catch (error) {
+          open.controller.signal.throwIfAborted();
+          if (!error.restartStrict) throw error;
+          // The collector ran with relaxed parameters and the model is too large for them: read it again, strictly.
+          dismissEarlyGeometry(open);
+          openingMeter.value = 0;
+          showProgress(open, { percent: 0, key: 'loadKernel' });
+          await disposeScratch(open.scratch);
+          open.scratch = undefined;
+          open.controller.signal.throwIfAborted();
+          scratchDirectory = await prepareScratch(open);
+          result = await runWorker(open, readerPath, readerData(false), readerStartupTimeout);
+        }
       } catch (error) {
         open.controller.signal.throwIfAborted();
         if (!fallbackReader || readerPath === fallbackReader || !error.retryable) throw error;

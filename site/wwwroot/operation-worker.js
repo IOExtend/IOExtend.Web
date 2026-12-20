@@ -1,14 +1,17 @@
+import { createInputReader } from './input-reader.js';
 import { exportFormats, extensionOf, isRevit } from './formats.js';
 import { targetReleases } from './revit-versions.js';
 import { createResultStorage, revitTemporaryPrefix } from './operation-result-storage.js';
+import { relaxedGcElementLimit, relaxedGcParams } from './relaxed-gc.js';
 
 const downgradePayloadPath = '/scratch/downgrade-payloads';
+const memoryMessage = /Garbage collector could not allocate|Out of memory|Cannot enlarge memory/i;
 
 function fail(key, values) {
   throw Object.assign(new Error(key), { localized: { key, values } });
 }
 
-function mountInput(fs, directory, file, onRead, windowSize) {
+function mountInput(fs, directory, file, onRead, largeWindow = false) {
   fs.mkdir(directory);
   const name = file.name.replace(/[\\/:\u0000-\u001f]/g, '_');
   const path = directory + '/' + name;
@@ -16,43 +19,26 @@ function mountInput(fs, directory, file, onRead, windowSize) {
   const { node } = fs.lookupPath(path);
   node.usedBytes = file.size;
   node.timestamp = file.lastModified;
-  const reader = new FileReaderSync();
-  const windowCount = (16 * 1024 * 1024) / windowSize;
-  const cache = new Map();
+  const read = createInputReader(file, new FileReaderSync(), largeWindow, onRead);
   node.stream_ops = { ...node.stream_ops,
     read(stream, buffer, offset, length, position) {
       const count = Math.min(length, Math.max(0, file.size - position));
-      let copied = 0;
-      while (copied < count) {
-        const start = position - position % windowSize;
-        let bytes = cache.get(start);
-        if (!bytes) {
-          if (cache.size === windowCount) cache.delete(cache.keys().next().value);
-          bytes = new Uint8Array(reader.readAsArrayBuffer(file.slice(start, start + windowSize)));
-          onRead?.(bytes.length);
-        } else {
-          cache.delete(start);
-        }
-        cache.set(start, bytes);
-        const inside = position - start;
-        const take = Math.min(count - copied, bytes.length - inside);
-        if (take <= 0) fail('sourceReadFailed');
-        buffer.set(bytes.subarray(inside, inside + take), offset + copied);
-        position += take;
-        copied += take;
-      }
-      return copied;
+      if (count && !read(position, buffer, offset, count)) fail('sourceReadFailed');
+      return count;
     },
   };
   return path;
 }
 
-export async function runOperation(dotnet, { file, format, sceneFormats, target, targetProfile, scratchDirectory, allowLoss, sourceGeometryWorkers, garbageCollector }, useRecordWorkers = false) {
+export async function runOperation(dotnet, { file, format, sceneFormats, target, targetProfile, scratchDirectory, allowLoss, sourceGeometryWorkers, garbageCollector, relaxedGc }, useRecordWorkers = false) {
   let memoryError;
+  let heavyModel = false;
+  let relaxed = false;
   let localStorage;
   let gzip;
   let records;
   let geometry;
+  let partitionInflater;
   try {
     const downgrade = format === 'downgrade';
     const probe = format === 'revit-version';
@@ -71,7 +57,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       if (sceneSpecs.some(item => item?.tool !== 'RevitScene')) fail('invalidOperation');
     }
     const recordWorkers = eligibleRecordWorkerCount(downgrade && useRecordWorkers, file.size);
-    const geometryWorkers = revitScene && scratchDirectory && globalThis.crossOriginIsolated &&
+    const geometryWorkers = (revitScene || revitIfc) && scratchDirectory && globalThis.crossOriginIsolated &&
       Number.isInteger(sourceGeometryWorkers) && sourceGeometryWorkers > 0
       ? Math.max(0, Math.min(sourceGeometryWorkers, 8, (navigator.hardwareConcurrency || 1) - 1))
       : 0;
@@ -87,6 +73,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       self.postMessage({ progress: { ...progress, bytesRead, bytesWritten } });
     }
     function stage(phase, completed = 0, total = 0) {
+      if (phase === 'class-schema') partitionInflater?.close();
       if (sceneSpecs && phase === 'encode' && total === sceneSpecs.length) {
         resultIndex = completed;
         completed = total = 0;
@@ -99,9 +86,11 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     stage('runtime');
     const appliesGcParameters = !probe && isRevit(file.name);
     const nurserySize = revitIfc || revitScene ? 32 : 0;
-    const gcParameters = appliesGcParameters
-      ? garbageCollectorParams(scratchDirectory ? nurserySize : 0, recordWorkers, garbageCollector)
-      : '';
+    // Page options that set the collector explicitly (?gcHeapLimit, ?gcNursery) win over the relaxed profile.
+    relaxed = relaxedGc === true && revitScene && Boolean(scratchDirectory) && !garbageCollector;
+    const gcParameters = !appliesGcParameters ? ''
+      : relaxed ? relaxedGcParams
+      : garbageCollectorParams(scratchDirectory ? nurserySize : 0, recordWorkers, garbageCollector);
     if (appliesGcParameters && garbageCollector) console.info(`MONO_GC_PARAMS=${gcParameters}`);
     const builder = appliesGcParameters && gcParameters
       ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', gcParameters)
@@ -128,8 +117,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     const runtime = await exportBuilder.withModuleConfig({
       printErr(message) {
         const line = String(message);
-        if (/Garbage collector could not allocate|Out of memory|Cannot enlarge memory/i.test(line))
-          memoryError = line;
+        if (memoryMessage.test(line)) memoryError = line;
         console.error(line);
       },
     }).create();
@@ -146,6 +134,13 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     }
     runtime.setModuleImports('operation', {
       reportProgress: stage,
+      inflatePartitionMembers(input) { return partitionInflater.inflate(input); },
+      copyInflatedPacket(output) { return partitionInflater.copyReply(output); },
+      reportElementTable(elements) {
+        if (!relaxed || elements <= relaxedGcElementLimit) return;
+        heavyModel = true;
+        throw new Error('The model is too large for the relaxed collector.');
+      },
       ...geometry?.imports,
       recordConfigure(source, sourceLength, target, targetLength, latest, latestLength, dropped, droppedLength, sourceWidth, release) {
         return records?.configure({
@@ -204,7 +199,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       bytesRead += count;
       publish();
     }
-    const input = mountInput(fs, '/input', file, readInputBytes, (largeWindow ? 4096 : 64) * 1024);
+    const input = mountInput(fs, '/input', file, readInputBytes, largeWindow);
     const { Runner } = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
     if (geometry) {
       const getHeap = typeof runtime.localHeapViewU8 === 'function' ? () => runtime.localHeapViewU8() : undefined;
@@ -229,7 +224,7 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       if (targetProfile) {
         if (!targetProfile.size || extensionOf(targetProfile.name) !== '.rvt')
           fail('invalidTargetProfile', { year: target });
-        profile = mountInput(fs, '/target-profile', targetProfile, readInputBytes, 64 * 1024);
+        profile = mountInput(fs, '/target-profile', targetProfile, readInputBytes);
         let profileYear;
         try { profileYear = Runner.ReadRevitVersion(profile); }
         catch { fail('invalidTargetProfile', { year: target }); }
@@ -318,6 +313,19 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     const argumentsJson = JSON.stringify(args);
     let response;
     if (useExportScratch && localStorage) {
+      // Only the scratch reader can dispatch independent gzip members. If the pool is unavailable
+      // the kernel still decodes and validates each member itself.
+      const capacity = Math.min(4, (navigator.hardwareConcurrency || 1) - 1);
+      if (capacity > 0 && globalThis.crossOriginIsolated && extensionOf(file.name) === '.rvt' &&
+          typeof DecompressionStream === 'function' && typeof Runner.EnableBrowserPartitionInflate === 'function') {
+        try {
+          const { createPartitionInflater } = await import('./partition-inflate.js');
+          partitionInflater = createPartitionInflater(capacity);
+        } catch (error) {
+          console.warn('Could not load the Revit partition inflater.', error);
+        }
+        if (await partitionInflater?.ready) Runner.EnableBrowserPartitionInflate();
+      }
       runtime.Module._ioextend_set_sgen_pool?.(1);
       fs.mkdir('/scratch');
       try {
@@ -360,6 +368,10 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
       response = Runner.Run(downgrade ? 'RvtIO.Cli' : spec.tool, argumentsJson);
     }
     const result = JSON.parse(response);
+    if (relaxed && (heavyModel || (result.exitCode !== 0 && outOfMemory(memoryError ?? result.error)))) {
+      self.postMessage({ restartStrict: true });
+      return;
+    }
     const diagnostics = [result.output.trim(), result.diagnostics.trim()].filter(Boolean).join('\n');
     const exists = path => fs.analyzePath(path).exists;
     const stem = file.name.slice(0, -extensionOf(file.name).length);
@@ -411,10 +423,15 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
     self.postMessage({ file: resultFile, report: reportFile, diagnostics, storedLocally: Boolean(localFile) });
   } catch (error) {
     const message = error?.message;
+    if (relaxed && (heavyModel || outOfMemory(memoryError ?? message) || error?.name === 'OutOfMemoryException')) {
+      self.postMessage({ restartStrict: true });
+      return;
+    }
     self.postMessage(memoryError || error?.name === 'OutOfMemoryException'
       ? { localized: { key: 'operationMemory' }, diagnostics: memoryError ?? message }
       : { error: error?.localized ? undefined : message, localized: error?.localized ?? (!message ? { key: 'processFailed' } : undefined) });
   } finally {
+    partitionInflater?.close();
     geometry?.close();
     records?.stop();
     gzip?.stop();
@@ -423,11 +440,18 @@ export async function runOperation(dotnet, { file, format, sceneFormats, target,
   }
 }
 
+function outOfMemory(text) {
+  return memoryMessage.test(text ?? '') || /OutOfMemoryException/i.test(text ?? '');
+}
+
+// Eight workers beat four on a 24-thread host for the large sources measured; smaller sources are not measured.
+const wideRecordPoolBytes = 128 * 1024 * 1024;
+
 export function eligibleRecordWorkerCount(enabled, size) {
   if (!enabled || !globalThis.crossOriginIsolated || size < 64 * 1024 * 1024) return 0;
   const cores = navigator.hardwareConcurrency || 1;
   const highMemory = navigator.deviceMemory >= 8;
-  if (highMemory && cores >= 24 && size >= 1024 * 1024 * 1024) return 8;
+  if (highMemory && cores >= 24 && size >= wideRecordPoolBytes) return 8;
   return Math.max(0, Math.min(highMemory ? 4 : 2, cores - 1));
 }
 
