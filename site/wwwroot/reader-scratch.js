@@ -83,7 +83,7 @@ export function bufferScratchFile(file, budget) {
 // Cache archive pages after the shared in-memory scratch budget is exhausted.
 const pageBytes = 64 * 1024;
 
-export function cacheSceneScratch(file, pageLimit = 128) {
+export function cacheSceneScratch(file, pageLimit = 128, { discardOnClose = false } = {}) {
   const pages = new Map();
   let length = 0;
   let storedLength = 0;
@@ -228,7 +228,9 @@ export function cacheSceneScratch(file, pageLimit = 128) {
       file.flush?.();
     },
     close() {
-      try { flushPages(); }
+      try {
+        if (!discardOnClose) flushPages();
+      }
       finally {
         clearPages();
         file.close();

@@ -212,6 +212,38 @@ test('retrying a large initial write replaces dirty bytes left by a failed evict
   assert.deepEqual(read(disk, pageBytes - 1, 1), [0]);
 });
 
+test('temporary scene close discards pending writes but still persists eviction and commit', () => {
+  const disk = backing(pageBytes);
+  const file = cacheSceneScratch(disk, 1, { discardOnClose: true });
+  file.write(Uint8Array.of(1), { at: 0 });
+  file.write(Uint8Array.of(2), { at: pageBytes });
+  assert.deepEqual(read(disk, 0, 1), [1]);
+  file.commit();
+  assert.deepEqual(read(disk, pageBytes, 1), [2]);
+  file.write(Uint8Array.of(3), { at: pageBytes });
+  assert.deepEqual(read(file, pageBytes, 1), [3]);
+  const writes = disk.writes;
+  file.close();
+  assert.equal(disk.writes, writes);
+  assert.deepEqual(read(disk, pageBytes, 1), [2]);
+  assert.ok(disk.closed);
+});
+
+test('temporary scene close releases reused spill pages without writing them back', () => {
+  const budget = { available: 2 * pageBytes };
+  const disk = backing(2 * pageBytes);
+  const file = bufferScratchFile(cacheSceneScratch(disk, 1, { discardOnClose: true }), budget);
+  file.write(new Uint8Array(2 * pageBytes), { at: 0 });
+  file.write(Uint8Array.of(42), { at: 2 * pageBytes });
+  assert.deepEqual(read(file, 2 * pageBytes, 1), [42]);
+  assert.equal(budget.available, 0);
+  const writes = disk.writes;
+  file.close();
+  assert.equal(disk.writes, writes);
+  assert.equal(budget.available, 2 * pageBytes);
+  assert.ok(disk.closed);
+});
+
 test('coalesces alternating writes and reads to a hot scene page', () => {
   const disk = backing(pageBytes);
   const file = cacheSceneScratch(disk);

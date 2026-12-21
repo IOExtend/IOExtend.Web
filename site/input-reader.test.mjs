@@ -141,3 +141,63 @@ test('rejects short reads without caching them or counting bytes that never arri
   assert.equal(read(0, new Uint8Array(1), 0, 1), true);
   assert.deepEqual(observed, [8]);
 });
+
+test('reuses prefetched windows through unpack and returns the borrowed scratch space once', async () => {
+  const budget = { available: 24 * MiB };
+  const calls = [];
+  const file = {
+    size: 2 ** 31,
+    slice(start, end) {
+      return { start, end, async arrayBuffer() {
+        calls.push([start, end]);
+        return new Uint8Array(end - start).fill(start / (4 * MiB) + 1).buffer;
+      } };
+    },
+  };
+  const sync = [];
+  const reader = { readAsArrayBuffer({ start, end }) {
+    sync.push(start);
+    return new Uint8Array(end - start).fill(3).buffer;
+  } };
+  const observed = [];
+  const read = createInputReader(file, reader, true, size => observed.push(size), budget.available);
+  await read.prefetch(budget);
+  assert.deepEqual(calls, [[0, 4 * MiB], [4 * MiB, 8 * MiB]]);
+  assert.equal(budget.available, 16 * MiB);
+  const out = new Uint8Array(4);
+  assert.ok(read(4 * MiB - 1, out, 1, 2));
+  assert.deepEqual([...out], [0, 1, 2, 0]);
+  read.finishContainer();
+  assert.ok(read(8 * MiB - 1, out, 1, 2));
+  assert.deepEqual([...out], [0, 2, 3, 0]);
+  assert.deepEqual(sync, [8 * MiB]);
+  assert.deepEqual(observed, [4 * MiB, 4 * MiB, page]);
+  assert.ok(read(0, out, 0, 1));
+  read.releasePrefix();
+  read.releasePrefix();
+  assert.equal(budget.available, 24 * MiB);
+  assert.ok(read(0, out, 0, 1));
+  assert.deepEqual(sync, [8 * MiB, 0]);
+});
+
+test('a short asynchronous read releases earlier windows and fails the open', async () => {
+  const budget = { available: 24 * MiB };
+  const file = { size: 64 * MiB, slice: (start, end) => ({
+    arrayBuffer: async () => new ArrayBuffer(end - start - (start ? 1 : 0)),
+  }) };
+  const read = createInputReader(file, {}, true, undefined, budget.available);
+  await assert.rejects(read.prefetch(budget), /view.rangeRead/);
+  assert.equal(budget.available, 24 * MiB);
+});
+
+test('prefetch leaves small, unpooled and synchronous-only readers unchanged', async () => {
+  for (const [size, available] of [[16 * MiB, 24 * MiB], [64 * MiB, 0], [64 * MiB, 24 * MiB]]) {
+    const budget = { available };
+    const { check, read, observed } = input(size, true, available);
+    await read.prefetch(budget);
+    read.releasePrefix();
+    assert.equal(budget.available, available);
+    check(0);
+    assert.deepEqual(observed, [4 * MiB]);
+  }
+});

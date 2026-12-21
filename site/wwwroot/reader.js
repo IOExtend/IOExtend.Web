@@ -91,13 +91,15 @@ self.onmessage = async ({ data }) => {
     if (parallel && isRvt && crossOriginIsolated) decoders = parallel.createDecoders(dotnet);
     const revit = /\.(?:rvt|rfa)$/i.test(file.name);
     relaxed = data.relaxedGc === true && isRvt && pooledGc && !threaded;
+    const budget = revit && pooledGc ? { available: scratchCacheBytes } : null;
     if (scratchDirectory && globalThis.FileSystemFileHandle?.prototype.createSyncAccessHandle) {
       try {
-        const budget = revit && pooledGc ? { available: scratchCacheBytes } : null;
         for (const name of ['partitions', 'triangles']) {
           const handle = await scratchDirectory.getFileHandle(name, { create: true });
           const fileHandle = await handle.createSyncAccessHandle();
-          const backing = revit && pooledGc && name === 'triangles' ? cacheSceneScratch(fileHandle) : fileHandle;
+          // The page builder removes 'triangles' and consumes only 'partitions'.
+          const backing = revit && pooledGc && name === 'triangles'
+            ? cacheSceneScratch(fileHandle, undefined, { discardOnClose: true }) : fileHandle;
           scratch.push(bufferScratchFile(backing, budget));
         }
       } catch (error) {
@@ -236,6 +238,7 @@ self.onmessage = async ({ data }) => {
       },
       reportProgress(percent, key, completed, total) {
         if (key === 'phase.class-schema') {
+          readInput.releasePrefix();
           partitionInflater?.close();
           // Element records and source geometry also allocate major heap blocks.
           // Group them before those passes grow the non-shrinking WASM heap.
@@ -266,7 +269,14 @@ self.onmessage = async ({ data }) => {
     self.postMessage({ progress: { percent: 5, key: 'view.check' } });
     nextContainerReport = performance.now() + 500;
     const { Program } = exports;
-    if (geometry) await geometry.start(Program, () => localHeapViewU8().byteLength, localHeapViewU8);
+    if (geometry) {
+      // Let worker startup settle before cleanup even if the input fails.
+      const startup = await Promise.allSettled([
+        geometry.start(Program, () => localHeapViewU8().byteLength, localHeapViewU8),
+        readInput.prefetch(budget),
+      ]);
+      for (const result of startup) if (result.status === 'rejected') throw result.reason;
+    }
     if (decoders) await decoders.connect(Program, localHeapViewU8);
     if (partitionInflater) {
       if (typeof Program.EnableBrowserPartitionInflate === 'function' && await partitionInflater.ready)
