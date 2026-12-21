@@ -17,7 +17,7 @@
     <!-- The IFC export of the operations worker. Build with the same RvtIO source and
          CustomAfterMicrosoftCommonTargets as site/operations (see record.mjs). -->
     <ProjectReference Include="$(RvtIOSource)/src/RvtIO.Cli/RvtIO.Cli.csproj" />
-    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <!-- Loaded by name, as in site/operations. -->
     <TrimmerRootAssembly Include="RvtIO.Cli" />
   </ItemGroup>
