@@ -95,3 +95,98 @@ test('reports a stalled backing write and leaves the handle available for cleanu
   scratch.close();
   assert.equal(file.closed, true);
 });
+
+const MiB = 1024 * 1024;
+
+function partitions() {
+  const bytes = new Uint8Array(5 * MiB);
+  const writes = [];
+  const disk = {
+    write(source, { at }) {
+      writes.push([at, source.length]);
+      bytes.set(source, at);
+      return source.length;
+    },
+    read(target, { at }) {
+      target.set(bytes.subarray(at, at + target.length));
+      return target.length;
+    },
+    truncate(length) { bytes.fill(0, length); },
+    close() { this.closed = true; },
+  };
+  const budget = { available: MiB };
+  const file = bufferScratchFile(disk, budget, { batchWrites: true });
+  file.write(new Uint8Array(MiB), { at: 0 });
+  return { file, disk, budget, writes, bytes };
+}
+
+test('consecutive partition writes reuse the released budget and take ownership of the data', () => {
+  const { file, disk, budget, writes, bytes } = partitions();
+  const page = new Uint8Array(64 * 1024);
+  for (let i = 0; i < 17; i++)
+    assert.equal(file.write(page.fill(i + 1), { at: MiB + i * page.length }), page.length);
+  page.fill(99);
+  assert.equal(budget.available, 0);
+  assert.deepEqual(writes, [[0, MiB], [MiB, MiB]]);
+  file.commit();
+  file.commit();
+  assert.deepEqual(writes.at(-1), [2 * MiB, page.length]);
+  assert.equal(writes.length, 3);
+  for (let i = 0; i < 17; i++) assert.equal(bytes[MiB + i * page.length], i + 1);
+  file.close();
+  assert.ok(disk.closed);
+  assert.equal(budget.available, MiB);
+});
+
+test('reads, backpatches, large writes and nonzero truncation observe pending bytes', () => {
+  const { file, writes, bytes } = partitions();
+  file.write(Uint8Array.of(9, 8), { at: MiB + 2 });
+  file.write(Uint8Array.of(7), { at: MiB + 3 });
+  const out = new Uint8Array(4);
+  file.read(out, { at: MiB });
+  assert.deepEqual([...out], [0, 0, 9, 7]);
+  file.write(Uint8Array.of(6), { at: MiB + 4 });
+  file.write(new Uint8Array(MiB).fill(5), { at: MiB + 5 });
+  assert.deepEqual(writes.slice(-2), [[MiB + 4, 1], [MiB + 5, MiB]]);
+  file.write(Uint8Array.of(4, 3), { at: MiB + 6 });
+  file.truncate(MiB + 7);
+  assert.deepEqual([...bytes.subarray(MiB + 4, MiB + 8)], [6, 5, 4, 0]);
+  file.close();
+});
+
+test('reset discards partition bytes and preserves the later cluster stream on commit', () => {
+  const { file, writes, bytes, budget } = partitions();
+  file.write(Uint8Array.of(5), { at: MiB });
+  file.truncate(0);
+  file.write(Uint8Array.of(1, 2), { at: 0 });
+  file.write(Uint8Array.of(3), { at: 2 });
+  file.commit();
+  assert.deepEqual(writes, [[0, MiB], [0, 3]]);
+  assert.deepEqual([...bytes.subarray(0, 4)], [1, 2, 3, 0]);
+  assert.equal(bytes[MiB], 0);
+  file.close();
+  assert.equal(budget.available, MiB);
+});
+
+test('a short write followed by a stall propagates and can be retried', () => {
+  const { file, disk, bytes } = partitions();
+  file.write(Uint8Array.of(1, 2, 3), { at: MiB });
+  const write = disk.write;
+  disk.write = (source, options) => options.at === MiB ? write(source.subarray(0, 1), options) : 0;
+  assert.throws(() => file.read(new Uint8Array(1), { at: MiB }), /view\.scratchFailed/);
+  disk.write = write;
+  file.commit();
+  assert.deepEqual([...bytes.subarray(MiB, MiB + 3)], [1, 2, 3]);
+  file.close();
+});
+
+test('batching never borrows memory reserved by another stream', () => {
+  const budget = { available: 2 };
+  const disk = backingFile();
+  const file = bufferScratchFile(disk, budget, { batchWrites: true });
+  file.write(Uint8Array.of(8, 9), { at: 0 });
+  file.write(Uint8Array.of(7), { at: 2 });
+  assert.equal(budget.available, 2);
+  assert.deepEqual([...disk.bytes.subarray(0, 3)], [8, 9, 7]);
+  file.close();
+});

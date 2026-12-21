@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createGeometryBridge, createGeometryPool } from './wwwroot/geometry-pool.js';
 
-function fakeWorkers(t, fail = false, deferred = false) {
+function fakeWorkers(t, fail = false, deferred = false, delayStartup = false) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
   const workers = [];
   Object.defineProperty(globalThis, 'Worker', { configurable: true, value: class {
@@ -11,7 +11,18 @@ function fakeWorkers(t, fail = false, deferred = false) {
     postMessage(data) {
       if (data.slot) {
         this.slot = data.slot;
-        this.onmessage({ data: { ready: true } });
+        if (data.deferred) {
+          this.onmessage({ data: { prepared: true } });
+          return;
+        }
+      }
+      if (data.slot || data.initialize) {
+        assert.equal(this.ready, undefined);
+        this.ready = () => {
+          Atomics.store(this.slot.state, 0, 0);
+          if (!data.initialize) this.onmessage({ data: { ready: true } });
+        };
+        if (!delayStartup) this.ready();
       } else if ('schema' in data) {
         Atomics.store(this.slot.state, 0, 0);
       } else if ('nameIds' in data) {
@@ -43,6 +54,71 @@ function fakeWorkers(t, fail = false, deferred = false) {
     else delete globalThis.Worker;
   });
   return workers;
+}
+
+test('a reader restart before partitions terminates the workers without starting their runtimes', async t => {
+  const workers = fakeWorkers(t);
+  const bridge = createGeometryBridge({ withResourceLoader() {} }, 2, true);
+  t.after(bridge.close);
+  await bridge.start({ EnableSourceGeometryQueue() {} }, undefined, undefined, { deferUntilPartitions: true });
+  assert.equal(bridge.imports.geometrySubmit(Uint8Array.of(1)), -1);
+  bridge.close();
+  bridge.warmup();
+  assert.equal(workers.length, 2);
+  assert.ok(workers.every(worker => worker.terminated && !worker.ready));
+});
+
+test('partition progress starts each worker once and configuration waits for readiness', async t => {
+  const workers = fakeWorkers(t, false, false, true);
+  const pool = await createGeometryPool(2, undefined, true, true);
+  t.after(pool.stop);
+  pool.warmup();
+  pool.warmup();
+  assert.equal(workers.length, 2);
+  workers[0].ready();
+  const waits = [];
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Atomics, 'wait', (state, index, expected, timeout) => {
+    if (Atomics.load(state, index) !== expected) return 'not-equal';
+    waits.push({ state, timeout });
+    now += 9;
+    workers[1].ready();
+    return 'ok';
+  });
+  assert.ok(pool.configure('{}', false));
+  assert.equal(waits.length, 1);
+  assert.equal(pool.stats().startupWaitMs, 9);
+  assert.equal(waits[0].state, workers[1].slot.state);
+  assert.ok(waits[0].timeout > 0 && waits[0].timeout <= 30_000);
+  assert.equal(pool.collect(pool.submit(Uint8Array.of(42)))[0], 42);
+});
+
+test('the first queue can start the decoders without a partition progress event', async t => {
+  const workers = fakeWorkers(t);
+  const pool = await createGeometryPool(1, undefined, true, true);
+  t.after(pool.stop);
+  assert.ok(pool.configureNames(Uint8Array.of(41), true));
+  assert.equal(pool.stats().startupWaitMs, 0);
+  assert.equal(workers.length, 1);
+  assert.equal(pool.collect(pool.submit(Uint8Array.of(7), true), 4)[0], 7);
+});
+
+for (const failure of ['error', 'timeout']) {
+  test('deferred startup falls back to local decoding on ' + failure, async t => {
+    const workers = fakeWorkers(t, false, false, true);
+    const pool = await createGeometryPool(2, undefined, true, true);
+    t.after(pool.stop);
+    pool.warmup();
+    if (failure === 'error') workers[0].onerror();
+    t.mock.method(Atomics, 'wait', () => 'timed-out');
+    assert.equal(pool.configure('{}', false), false);
+    assert.equal(pool.submit(Uint8Array.of(41)), -1);
+    pool.warmup();
+    assert.equal(workers.length, 2);
+    assert.ok(workers.every(worker => worker.terminated));
+    assert.equal(pool.stats().failures, 1);
+  });
 }
 
 test('geometry replies remain readable after the worker slot is reused', async t => {

@@ -1,6 +1,6 @@
 const growth = 4 * 1024 * 1024;
 
-export function bufferScratchFile(file, budget) {
+export function bufferScratchFile(file, budget, { batchWrites = false } = {}) {
   if (!budget || typeof ArrayBuffer.prototype.resize !== 'function' ||
       typeof ArrayBuffer.prototype.transferToFixedLength !== 'function') return file;
 
@@ -12,6 +12,9 @@ export function bufferScratchFile(file, budget) {
     return file;
   }
   let size = 0;
+  let batch;
+  let start = 0;
+  let used = 0;
 
   function resize(length) {
     const delta = length - buffer.byteLength;
@@ -19,24 +22,50 @@ export function bufferScratchFile(file, budget) {
     budget.available -= delta;
   }
 
-  function commit() {
-    if (!buffer) return;
+  function writeAll(bytes, at) {
+    for (let i = 0; i < bytes.length;) {
+      const written = file.write(bytes.subarray(i), { at: at + i });
+      if (written <= 0) throw new Error('view.scratchFailed');
+      i += written;
+    }
+  }
+
+  function flushBatch() {
+    if (!used) return;
+    writeAll(batch.subarray(0, used), start);
+    used = 0;
+  }
+
+  function spill() {
     const capacity = buffer.byteLength;
     // OPFS writes require a view backed by a fixed-length buffer.
     const bytes = new Uint8Array(buffer.transferToFixedLength(size));
     buffer = undefined;
     budget.available += capacity;
-    for (let at = 0; at < size;) {
-      const written = file.write(bytes.subarray(at), { at });
-      if (written <= 0) throw new Error('view.scratchFailed');
-      at += written;
-    }
+    writeAll(bytes, 0);
     file.reuseSpill?.(bytes, budget);
+  }
+
+  function spillForWrite() {
+    spill();
+    // Reuse part of the released budget for consecutive partition and cluster writes.
+    const limit = 1024 * 1024;
+    if (batchWrites && budget.available >= limit) {
+      try {
+        batch = new Uint8Array(limit);
+        budget.available -= limit;
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+      }
+    }
   }
 
   return {
     read(destination, { at }) {
-      if (!buffer) return file.read(destination, { at });
+      if (!buffer) {
+        flushBatch();
+        return file.read(destination, { at });
+      }
       const count = Math.min(destination.byteLength, Math.max(0, size - at));
       if (count) destination.set(new Uint8Array(buffer, at, count));
       return count;
@@ -45,15 +74,23 @@ export function bufferScratchFile(file, budget) {
       const end = at + source.byteLength;
       if (buffer && end > buffer.byteLength) {
         const limit = Math.min(buffer.maxByteLength, buffer.byteLength + budget.available);
-        if (end > limit) commit();
+        if (end > limit) spillForWrite();
         else {
           try {
             resize(Math.min(limit, Math.ceil(end / growth) * growth));
           } catch (error) {
             if (!(error instanceof RangeError)) throw error;
-            commit();
+            spillForWrite();
           }
         }
+      }
+      if (batch) {
+        if (at !== start + used || used + source.length > batch.length) flushBatch();
+        if (source.length >= batch.length) return file.write(source, { at });
+        if (!used) start = at;
+        batch.set(source, used);
+        used += source.length;
+        return source.length;
       }
       if (!buffer) return file.write(source, { at });
       new Uint8Array(buffer, at, source.byteLength).set(source);
@@ -62,15 +99,25 @@ export function bufferScratchFile(file, budget) {
     },
     truncate(length) {
       if (!buffer || length !== 0) {
-        commit();
+        if (buffer) spill();
+        else if (length !== 0) flushBatch();
         file.truncate(length);
+        used = 0;
         return;
       }
       resize(0);
       size = 0;
     },
-    commit,
+    commit() {
+      if (buffer) spill();
+      else flushBatch();
+    },
     close() {
+      if (batch) {
+        budget.available += batch.length;
+        batch = undefined;
+        used = 0;
+      }
       if (buffer) {
         budget.available += buffer.byteLength;
         buffer = undefined;

@@ -100,7 +100,7 @@ self.onmessage = async ({ data }) => {
           // The page builder removes 'triangles' and consumes only 'partitions'.
           const backing = revit && pooledGc && name === 'triangles'
             ? cacheSceneScratch(fileHandle, undefined, { discardOnClose: true }) : fileHandle;
-          scratch.push(bufferScratchFile(backing, budget));
+          scratch.push(bufferScratchFile(backing, budget, { batchWrites: name === 'partitions' }));
         }
       } catch (error) {
         if (!['SecurityError', 'NotAllowedError', 'NotSupportedError'].includes(error.name)) throw error;
@@ -237,6 +237,8 @@ self.onmessage = async ({ data }) => {
         if (!readInput(offset, destination, 0, destination.length)) throw new Error('view.rangeRead');
       },
       reportProgress(percent, key, completed, total) {
+        // The element count can still restart the reader before partition inflation.
+        if (key === 'view.partitions') geometry?.warmup();
         if (key === 'phase.class-schema') {
           readInput.releasePrefix();
           partitionInflater?.close();
@@ -270,9 +272,9 @@ self.onmessage = async ({ data }) => {
     nextContainerReport = performance.now() + 500;
     const { Program } = exports;
     if (geometry) {
-      // Let worker startup settle before cleanup even if the input fails.
+      // Prepare the bridge now. The first partition starts workers after the GC decision.
       const startup = await Promise.allSettled([
-        geometry.start(Program, () => localHeapViewU8().byteLength, localHeapViewU8),
+        geometry.start(Program, () => localHeapViewU8().byteLength, localHeapViewU8, { deferUntilPartitions: true }),
         readInput.prefetch(budget),
       ]);
       for (const result of startup) if (result.status === 'rejected') throw result.reason;

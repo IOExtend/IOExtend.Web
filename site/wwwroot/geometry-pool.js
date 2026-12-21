@@ -2,8 +2,9 @@ const nameInputLimit = 1024 * 1024;
 const inputLimit = 8 * 1024 * 1024;
 const outputLimit = 16 * 1024 * 1024 + 16;
 const timeout = 30_000;
+const starting = 4;
 
-export async function createGeometryPool(capacity, binary, useReaderRuntime = false) {
+export async function createGeometryPool(capacity, binary, useReaderRuntime = false, deferred = false) {
   const decoder = new URL(useReaderRuntime ? './geometry-reader-decoder.js' : './geometry-decoder.js', import.meta.url);
   const slots = [];
   let stopped = false;
@@ -14,6 +15,7 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
   let bufferedBytes = 0;
   let failures = 0;
   let waitMs = 0;
+  let startupWaitMs = 0;
   let workerWasmBytes = [];
   let nextTicket = 0;
   let maxWaiting = 0;
@@ -37,10 +39,11 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
         input: new Uint8Array(new SharedArrayBuffer(inputLimit)),
         output: new Uint8Array(new SharedArrayBuffer(outputLimit)),
       };
+      if (deferred) Atomics.store(slot.state, 0, starting);
       const worker = new Worker(decoder, { type: 'module' });
       const ready = new Promise((resolve, reject) => {
         worker.onmessage = ({ data }) => {
-          if (data.ready) resolve();
+          if (deferred ? data.prepared : data.ready) resolve();
           else reject(new Error(data.error));
         };
         worker.onerror = () => {
@@ -50,7 +53,7 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
         };
       });
       slots.push({ ...slot, worker, ready });
-      worker.postMessage({ slot, binary });
+      worker.postMessage({ slot, binary, deferred });
     }
     let timer;
     try {
@@ -65,15 +68,40 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
     throw error;
   }
 
+  let pending = deferred;
+  function warmup() {
+    if (stopped || !pending) return;
+    pending = false;
+    try {
+      for (const { worker } of slots) worker.postMessage({ initialize: true });
+    } catch (error) {
+      console.warn('Could not start the Revit geometry worker pool.', error);
+      fail();
+    }
+  }
+
   function fail() {
     failures++;
     stop();
   }
 
   function configure(message) {
+    warmup();
     if (stopped) return false;
     try {
+      // WASM can reach its first queue before the reader's event loop resumes.
+      // All decoders share a single deadline for the remainder of startup.
+      const deadline = performance.now() + timeout;
       for (const { state, worker } of slots) {
+        if (Atomics.load(state, 0) === starting) {
+          const before = performance.now();
+          Atomics.wait(state, 0, starting, Math.max(0, deadline - before));
+          startupWaitMs += performance.now() - before;
+        }
+        if (Atomics.load(state, 0) !== 0) {
+          fail();
+          return false;
+        }
         Atomics.store(state, 0, 3);
         worker.postMessage(message);
       }
@@ -174,11 +202,12 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
   }
 
   return {
+    warmup,
     configure: (schema, includeDetailLevels) => configure({ schema, includeDetailLevels }),
     configureNames: (nameIds, namesAndCaptionsOnly) => configure({ nameIds, namesAndCaptionsOnly }),
     submit(bytes, scanNames = false) {
       if (scanNames && bytes.length > nameInputLimit) return -1;
-      if (stopped) return -1;
+      if (stopped || pending) return -1;
       if (bytes.length > inputLimit) {
         fail();
         return -1;
@@ -250,7 +279,7 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
     },
     stats() {
       const workerBytes = stopped ? workerWasmBytes : slots.map(({ state }) => Atomics.load(state, 2) >>> 0);
-      return { capacity, submitted, directInputBytes, completed, failures, waitMs, bufferedReplies, bufferedBytes, maxWaiting, workerWasmBytes: workerBytes };
+      return { capacity, submitted, directInputBytes, completed, failures, waitMs, startupWaitMs, bufferedReplies, bufferedBytes, maxWaiting, workerWasmBytes: workerBytes };
     },
     stop,
   };
@@ -284,7 +313,7 @@ export function createGeometryBridge(builder, capacity, useReaderRuntime = false
     reportGeometry(active, mainWasmBytesAtStop);
     if (nameStart) {
       const stats = active.stats();
-      for (const field of ['submitted', 'directInputBytes', 'completed', 'failures', 'waitMs', 'bufferedReplies', 'bufferedBytes']) stats[field] -= nameStart[field];
+      for (const field of ['submitted', 'directInputBytes', 'completed', 'failures', 'waitMs', 'startupWaitMs', 'bufferedReplies', 'bufferedBytes']) stats[field] -= nameStart[field];
       console.debug('IOExtend name pool ' + JSON.stringify({ ...stats, mainWasmBytesAtStop }));
     }
   }
@@ -316,11 +345,12 @@ export function createGeometryBridge(builder, capacity, useReaderRuntime = false
       nameCollect: ticket => pool?.collect(ticket, 4) ?? new Uint8Array(0),
       nameStop: close,
     },
-    async start(coordinator, getHeapBytes, getHeapView) {
+    warmup() { pool?.warmup(); },
+    async start(coordinator, getHeapBytes, getHeapView, { deferUntilPartitions = false } = {}) {
       if (typeof coordinator.EnableSourceGeometryQueue !== 'function') return;
       heapBytes = getHeapBytes;
       try {
-        pool = await createGeometryPool(capacity, await binary, useReaderRuntime);
+        pool = await createGeometryPool(capacity, await binary, useReaderRuntime, deferUntilPartitions);
         coordinator.EnableSourceGeometryQueue(capacity);
         if (getHeapView && typeof coordinator.EnableSourceNameQueue === 'function') {
           coordinator.EnableSourceNameQueue(capacity);

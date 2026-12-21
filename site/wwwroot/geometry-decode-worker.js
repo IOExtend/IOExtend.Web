@@ -4,7 +4,19 @@ let runner;
 
 // The entry points import dotnet.js statically because .NET 10 startup can stall after a dynamic import in a worker.
 export function startGeometryDecoder(dotnet) {
-  self.onmessage = ({ data }) => handleMessage(dotnet, data);
+  let pending;
+  self.onmessage = ({ data }) => {
+    if (data.deferred) {
+      pending = data;
+      self.postMessage({ prepared: true });
+      return;
+    }
+    if (data.initialize) {
+      data = pending;
+      pending = undefined;
+    }
+    return handleMessage(dotnet, data);
+  };
 }
 
 async function handleMessage(dotnet, data) {
@@ -18,7 +30,11 @@ async function handleMessage(dotnet, data) {
       runtime = await builder.create();
       const exports = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
       runner = exports.Program ?? exports.Runner;
-      self.postMessage({ ready: true });
+      if (data.deferred) {
+        // Configuration may be waiting synchronously in the reader's WASM call.
+        Atomics.store(slot.state, 0, 0);
+        Atomics.notify(slot.state, 0);
+      } else self.postMessage({ ready: true });
       return;
     }
     const { state, input, output } = slot;
