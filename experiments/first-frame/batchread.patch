@@ -1,0 +1,137 @@
+diff --git a/site/reader-scene-scratch-cache.test.mjs b/site/reader-scene-scratch-cache.test.mjs
+index 67905b1..77763dc 100644
+--- a/site/reader-scene-scratch-cache.test.mjs
++++ b/site/reader-scene-scratch-cache.test.mjs
+@@ -56,6 +56,80 @@ test('mixed reads, partial device transfers and holes across the 2 GiB offset bo
+   assert(disk.closed);
+ });
+
++test('a long read batches missing pages on either side of a dirty page and owns its copies', () => {
++  const disk = backing(8 * pageBytes);
++  const file = cacheSceneScratch(disk, 5);
++  const expected = new Uint8Array(6 * pageBytes);
++  for (let i = 0; i < 6; i++) expected[i * pageBytes + 7] = i + 1;
++  file.write(expected, { at: 0 });
++  file.write(Uint8Array.of(99), { at: 3 * pageBytes + 7 });
++  expected[3 * pageBytes + 7] = 99;
++  const before = disk.reads;
++  const bytes = new Uint8Array(expected.length + 10).fill(23);
++  assert.equal(file.read(bytes.subarray(3), { at: 0 }), expected.length);
++  assert.equal(disk.reads - before, 2);
++  assert.equal(bytes[2], 23);
++  assert.equal(bytes[3 + expected.length], 23);
++  assert.deepEqual(bytes.subarray(3, 3 + expected.length), expected);
++  bytes.fill(0);
++  assert.deepEqual(read(file, 5 * pageBytes + 7, 1), [6]);
++  assert.equal(disk.reads - before, 2);
++  file.close();
++  assert.deepEqual(read(disk, 3 * pageBytes + 7, 1), [99]);
++});
++
++test('partial transfers beyond 2 GiB preserve unaligned ends and holes with a one-page cache', () => {
++  const disk = backing(pageBytes + 1);
++  const file = cacheSceneScratch(disk, 1);
++  const at = 2 ** 31;
++  file.truncate(at + 4 * pageBytes);
++  file.write(Uint8Array.of(37), { at: at + pageBytes + 1 });
++  file.write(Uint8Array.of(51), { at: at + 3 * pageBytes + 3 });
++  const target = new Uint8Array(3 * pageBytes + 5).fill(8);
++  const expected = new Uint8Array(target.length);
++  expected[pageBytes + 2] = 37;
++  expected[3 * pageBytes + 4] = 51;
++  assert.equal(file.read(target, { at: at - 1 }), target.length);
++  assert.deepEqual(target, expected);
++  file.close();
++});
++
++test('an interrupted batch never publishes incomplete pages to a retry', () => {
++  const disk = backing(4 * pageBytes);
++  const file = cacheSceneScratch(disk, 1);
++  const data = new Uint8Array(3 * pageBytes);
++  data[0] = 11;
++  data[pageBytes + 2] = 47;
++  file.write(data, { at: 0 });
++  const original = disk.read.bind(disk);
++  disk.read = (bytes, options) => options.at ? 0 : original(bytes.subarray(0, pageBytes + 1), options);
++  const target = new Uint8Array(data.length);
++  assert.throws(() => file.read(target, { at: 0 }), /view\.scratchFailed/);
++  disk.read = original;
++  const before = disk.reads;
++  target.fill(0);
++  assert.equal(file.read(target, { at: 0 }), data.length);
++  assert.equal(disk.reads - before, 1);
++  assert.deepEqual(target, data);
++  file.close();
++});
++
++test('resizable and shared destinations use private fixed pages for storage calls', () => {
++  for (const buffer of [new ArrayBuffer(2 * pageBytes, { maxByteLength: 3 * pageBytes }), new SharedArrayBuffer(2 * pageBytes)]) {
++    const disk = backing(2 * pageBytes);
++    const file = cacheSceneScratch(disk, 1);
++    file.write(new Uint8Array(2 * pageBytes), { at: 0 });
++    const original = disk.read.bind(disk);
++    disk.read = (bytes, options) => {
++      assert.notEqual(bytes.buffer, buffer);
++      return original(bytes, options);
++    };
++    assert.equal(file.read(new Uint8Array(buffer), { at: 0 }), 2 * pageBytes);
++    assert.equal(disk.reads, 2);
++    file.close();
++  }
++});
++
+ test('dirty eviction and buffered rewrites preserve the disk and match an independent reference', () => {
+   const disk = backing(5);
+   const file = cacheSceneScratch(disk);
+diff --git a/site/wwwroot/reader-scratch.js b/site/wwwroot/reader-scratch.js
+index 3c580d5..1cfa673 100644
+--- a/site/wwwroot/reader-scratch.js
++++ b/site/wwwroot/reader-scratch.js
+@@ -132,6 +132,14 @@ export function cacheSceneScratch(file, pageLimit = 128, { discardOnClose = fals
+     for (const page of pages.values()) flushPage(page);
+   }
+
++  function readStored(bytes, at, length = bytes.length) {
++    for (let copied = 0; copied < length;) {
++      const read = file.read(bytes.subarray(copied, length), { at: at + copied });
++      if (read <= 0) throw new Error('view.scratchFailed');
++      copied += read;
++    }
++  }
++
+   function getPage(start, preserve) {
+     if (recent.prev.start === start) return recent.prev;
+     let page = pages.get(start);
+@@ -152,11 +160,7 @@ export function cacheSceneScratch(file, pageLimit = 128, { discardOnClose = fals
+         spare = page;
+         const { bytes } = page;
+         const existing = Math.min(pageBytes, Math.max(0, storedLength - start));
+-        for (let copied = 0; copied < existing;) {
+-          const read = file.read(bytes.subarray(copied, existing), { at: start + copied });
+-          if (read <= 0) throw new Error('view.scratchFailed');
+-          copied += read;
+-        }
++        readStored(bytes, start, existing);
+         bytes.fill(0, existing);
+       }
+       spare = undefined;
+@@ -182,6 +186,19 @@ export function cacheSceneScratch(file, pageLimit = 128, { discardOnClose = fals
+       const count = Math.min(bytes.byteLength, Math.max(0, length - at));
+       for (let copied = 0; copied < count;) {
+         const inside = at % pageBytes;
++        // Read consecutive missing pages into the caller's fixed buffer. Stop
++        // before any cached page, which may be newer than the file on disk.
++        if (!inside && count - copied >= 2 * pageBytes && bytes.buffer instanceof ArrayBuffer && !bytes.buffer.resizable) {
++          const limit = Math.min(count - copied, storedLength - at);
++          let span = 0;
++          while (span + pageBytes <= limit && !pages.has(at + span)) span += pageBytes;
++          if (span >= 2 * pageBytes) {
++            readStored(bytes.subarray(copied, copied + span), at);
++            for (let end = copied + span; copied < end; copied += pageBytes, at += pageBytes)
++              getPage(at, false).bytes.set(bytes.subarray(copied, copied + pageBytes));
++            continue;
++          }
++        }
+         const page = getPage(at - inside, true);
+         const part = Math.min(count - copied, pageBytes - inside);
+         bytes.set(page.bytes.subarray(inside, inside + part), copied);

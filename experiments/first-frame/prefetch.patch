@@ -1,0 +1,185 @@
+diff --git a/site/input-reader.test.mjs b/site/input-reader.test.mjs
+index dcee04f..11c1c22 100644
+--- a/site/input-reader.test.mjs
++++ b/site/input-reader.test.mjs
+@@ -141,3 +141,63 @@ test('rejects short reads without caching them or counting bytes that never arri
+   assert.equal(read(0, new Uint8Array(1), 0, 1), true);
+   assert.deepEqual(observed, [8]);
+ });
++
++test('reuses prefetched windows through unpack and returns the borrowed scratch space once', async () => {
++  const budget = { available: 24 * MiB };
++  const calls = [];
++  const file = {
++    size: 2 ** 31,
++    slice(start, end) {
++      return { start, end, async arrayBuffer() {
++        calls.push([start, end]);
++        return new Uint8Array(end - start).fill(start / (4 * MiB) + 1).buffer;
++      } };
++    },
++  };
++  const sync = [];
++  const reader = { readAsArrayBuffer({ start, end }) {
++    sync.push(start);
++    return new Uint8Array(end - start).fill(3).buffer;
++  } };
++  const observed = [];
++  const read = createInputReader(file, reader, true, size => observed.push(size), budget.available);
++  await read.prefetch(budget);
++  assert.deepEqual(calls, [[0, 4 * MiB], [4 * MiB, 8 * MiB]]);
++  assert.equal(budget.available, 16 * MiB);
++  const out = new Uint8Array(4);
++  assert.ok(read(4 * MiB - 1, out, 1, 2));
++  assert.deepEqual([...out], [0, 1, 2, 0]);
++  read.finishContainer();
++  assert.ok(read(8 * MiB - 1, out, 1, 2));
++  assert.deepEqual([...out], [0, 2, 3, 0]);
++  assert.deepEqual(sync, [8 * MiB]);
++  assert.deepEqual(observed, [4 * MiB, 4 * MiB, page]);
++  assert.ok(read(0, out, 0, 1));
++  read.releasePrefix();
++  read.releasePrefix();
++  assert.equal(budget.available, 24 * MiB);
++  assert.ok(read(0, out, 0, 1));
++  assert.deepEqual(sync, [8 * MiB, 0]);
++});
++
++test('a short asynchronous read releases earlier windows and fails the open', async () => {
++  const budget = { available: 24 * MiB };
++  const file = { size: 64 * MiB, slice: (start, end) => ({
++    arrayBuffer: async () => new ArrayBuffer(end - start - (start ? 1 : 0)),
++  }) };
++  const read = createInputReader(file, {}, true, undefined, budget.available);
++  await assert.rejects(read.prefetch(budget), /view.rangeRead/);
++  assert.equal(budget.available, 24 * MiB);
++});
++
++test('prefetch leaves small, unpooled and synchronous-only readers unchanged', async () => {
++  for (const [size, available] of [[16 * MiB, 24 * MiB], [64 * MiB, 0], [64 * MiB, 24 * MiB]]) {
++    const budget = { available };
++    const { check, read, observed } = input(size, true, available);
++    await read.prefetch(budget);
++    read.releasePrefix();
++    assert.equal(budget.available, available);
++    check(0);
++    assert.deepEqual(observed, [4 * MiB]);
++  }
++});
+diff --git a/site/wwwroot/input-reader.js b/site/wwwroot/input-reader.js
+index 52611e1..695a2ab 100644
+--- a/site/wwwroot/input-reader.js
++++ b/site/wwwroot/input-reader.js
+@@ -4,7 +4,7 @@ const regularPage = 64 * 1024;
+ // Compound streams can alternate between distant sectors. Keep random reads small,
+ // then double the window on consecutive misses up to the sequential read limit.
+ export function createInputReader(file, reader, largeWindow, onRead, containerBudget = 0) {
+-  // The pooled viewer lends its scratch budget only for the initial compound-file walk.
++  // The pooled viewer lends its scratch budget for the compound-file walk.
+   let cacheBytes = largeWindow && file.size > regularCache ? Math.max(regularCache, containerBudget) : regularCache;
+   let pageBytes = cacheBytes > regularCache ? 512 * 1024 : regularPage;
+   const limit = largeWindow ? 4 * 1024 * 1024 : regularPage;
+@@ -14,6 +14,8 @@ export function createInputReader(file, reader, largeWindow, onRead, containerBu
+   let last;
+   let next = 0;
+   let windowBytes = limit;
++  const prefix = [];
++  let borrowed;
+
+   function load(start) {
+     const size = start === next ? Math.min(limit, windowBytes * 2) : pageBytes;
+@@ -47,11 +49,14 @@ export function createInputReader(file, reader, largeWindow, onRead, containerBu
+         count < 0 || count > file.size - position) return false;
+     while (count > 0) {
+       if (!last || position < last.start || position >= last.end) {
+-        const start = position - position % pageBytes;
+-        last = pages.get(start) ?? load(start);
+-        if (!last) return false;
+-        recent.delete(last);
+-        recent.add(last);
++        last = prefix[Math.floor(position / limit)];
++        if (!last) {
++          const start = position - position % pageBytes;
++          last = pages.get(start) ?? load(start);
++          if (!last) return false;
++          recent.delete(last);
++          recent.add(last);
++        }
+       }
+       const inside = position - last.start;
+       const take = Math.min(count, last.end - position);
+@@ -63,6 +68,35 @@ export function createInputReader(file, reader, largeWindow, onRead, containerBu
+     return true;
+   }
+
++  // Keep complete windows for the second pass over partition streams. Leave
++  // the ordinary LRU available for the directory and other distant sectors.
++  read.prefetch = async budget => {
++    if (!budget || file.size <= cacheBytes || cacheBytes <= regularCache ||
++        typeof file.slice(0, 0).arrayBuffer !== 'function') return;
++    const end = Math.min(cacheBytes, budget.available) - regularCache;
++    if (end < limit) return;
++    borrowed = budget;
++    read.finishContainer();
++    try {
++      for (let start = 0; start + limit <= end; start += limit) {
++        const bytes = new Uint8Array(await file.slice(start, start + limit).arrayBuffer());
++        if (bytes.length !== limit) throw new Error('view.rangeRead');
++        prefix.push({ start, end: start + limit, bytes });
++        budget.available -= limit;
++        onRead?.(limit);
++      }
++    } catch (error) {
++      read.releasePrefix();
++      throw error;
++    }
++  };
++  read.releasePrefix = () => {
++    if (!borrowed) return;
++    last = undefined;
++    borrowed.available += prefix.length * limit;
++    prefix.length = 0;
++    borrowed = undefined;
++  };
+   read.finishContainer = () => {
+     if (cacheBytes === regularCache) return;
+     pages.clear();
+diff --git a/site/wwwroot/reader.js b/site/wwwroot/reader.js
+index 526d3e9..064055b 100644
+--- a/site/wwwroot/reader.js
++++ b/site/wwwroot/reader.js
+@@ -91,9 +91,9 @@ self.onmessage = async ({ data }) => {
+     if (parallel && isRvt && crossOriginIsolated) decoders = parallel.createDecoders(dotnet);
+     const revit = /\.(?:rvt|rfa)$/i.test(file.name);
+     relaxed = data.relaxedGc === true && isRvt && pooledGc && !threaded;
++    const budget = revit && pooledGc ? { available: scratchCacheBytes } : null;
+     if (scratchDirectory && globalThis.FileSystemFileHandle?.prototype.createSyncAccessHandle) {
+       try {
+-        const budget = revit && pooledGc ? { available: scratchCacheBytes } : null;
+         for (const name of ['partitions', 'triangles']) {
+           const handle = await scratchDirectory.getFileHandle(name, { create: true });
+           const fileHandle = await handle.createSyncAccessHandle();
+@@ -236,6 +236,7 @@ self.onmessage = async ({ data }) => {
+       },
+       reportProgress(percent, key, completed, total) {
+         if (key === 'phase.class-schema') {
++          readInput.releasePrefix();
+           partitionInflater?.close();
+           // Element records and source geometry also allocate major heap blocks.
+           // Group them before those passes grow the non-shrinking WASM heap.
+@@ -266,7 +267,14 @@ self.onmessage = async ({ data }) => {
+     self.postMessage({ progress: { percent: 5, key: 'view.check' } });
+     nextContainerReport = performance.now() + 500;
+     const { Program } = exports;
+-    if (geometry) await geometry.start(Program, () => localHeapViewU8().byteLength, localHeapViewU8);
++    if (geometry) {
++      // Let worker startup settle before cleanup even if the input fails.
++      const startup = await Promise.allSettled([
++        geometry.start(Program, () => localHeapViewU8().byteLength, localHeapViewU8),
++        readInput.prefetch(budget),
++      ]);
++      for (const result of startup) if (result.status === 'rejected') throw result.reason;
++    }
+     if (decoders) await decoders.connect(Program, localHeapViewU8);
+     if (partitionInflater) {
+       if (typeof Program.EnableBrowserPartitionInflate === 'function' && await partitionInflater.ready)

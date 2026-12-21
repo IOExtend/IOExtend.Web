@@ -1,0 +1,125 @@
+diff --git a/site/input-reader.test.mjs b/site/input-reader.test.mjs
+index 11c1c22..f2beaec 100644
+--- a/site/input-reader.test.mjs
++++ b/site/input-reader.test.mjs
+@@ -1,10 +1,53 @@
+ import assert from 'node:assert/strict';
+ import test from 'node:test';
+-import { createInputReader } from './wwwroot/input-reader.js';
++import { createInputReader, createRuntimeWithPrefetch } from './wwwroot/input-reader.js';
+
+ const page = 64 * 1024;
+ const MiB = 1024 * 1024;
+
++test('the runtime and file read start together and both finish before the container walk', async () => {
++  for (const first of ['engine', 'input']) {
++    const budget = { available: 24 * MiB };
++    const started = [];
++    const finish = {};
++    const start = name => new Promise(resolve => { started.push(name); finish[name] = resolve; });
++    const runtime = { create: () => start('engine') };
++    const read = { prefetch(received) {
++      assert.equal(received, budget);
++      return start('input');
++    } };
++    let done = false;
++    const result = createRuntimeWithPrefetch(runtime, read, budget).then(value => { done = true; return value; });
++    assert.deepEqual(started, ['engine', 'input']);
++    finish[first](first);
++    await new Promise(resolve => setImmediate(resolve));
++    assert.equal(done, false);
++    const last = first === 'engine' ? 'input' : 'engine';
++    finish[last](last);
++    assert.equal(await result, 'engine');
++  }
++});
++
++test('runtime failures retain priority and do not leave input work running', async () => {
++  const error = new Error('runtime failure');
++  const runtime = { create: async () => { throw error; } };
++  let completed = false;
++  const read = { async prefetch() {
++    await new Promise(resolve => setImmediate(resolve));
++    completed = true;
++    throw new Error('input failure');
++  } };
++  await assert.rejects(createRuntimeWithPrefetch(runtime, read), reason => reason === error);
++  assert.equal(completed, true);
++});
++
++test('input failure prevents a successful runtime from starting the reader', async () => {
++  const error = new Error('view.rangeRead');
++  const runtime = { create: async () => ({}) };
++  const read = { prefetch: async () => { throw error; } };
++  await assert.rejects(createRuntimeWithPrefetch(runtime, read), reason => reason === error);
++});
++
+ function input(size, largeWindow = true, containerBudget = 0) {
+   const ranges = [];
+   const observed = [];
+diff --git a/site/wwwroot/input-reader.js b/site/wwwroot/input-reader.js
+index 695a2ab..86b3eb5 100644
+--- a/site/wwwroot/input-reader.js
++++ b/site/wwwroot/input-reader.js
+@@ -1,6 +1,15 @@
+ const regularCache = 16 * 1024 * 1024;
+ const regularPage = 64 * 1024;
+
++// Both operations use the reader worker. Finish both before starting the
++// synchronous container walk or releasing this worker on a startup failure.
++export async function createRuntimeWithPrefetch(runtime, read, budget) {
++  const [engine, input] = await Promise.allSettled([runtime.create(), read.prefetch(budget)]);
++  if (engine.status === 'rejected') throw engine.reason;
++  if (input.status === 'rejected') throw input.reason;
++  return engine.value;
++}
++
+ // Compound streams can alternate between distant sectors. Keep random reads small,
+ // then double the window on consecutive misses up to the sequential read limit.
+ export function createInputReader(file, reader, largeWindow, onRead, containerBudget = 0) {
+diff --git a/site/wwwroot/reader.js b/site/wwwroot/reader.js
+index 9903f14..fe68ab1 100644
+--- a/site/wwwroot/reader.js
++++ b/site/wwwroot/reader.js
+@@ -2,7 +2,7 @@ import './reader-host.js';
+ import { dotnet } from './_framework/dotnet.js';
+ import * as profile from './reader-profile.js';
+ import { relaxedGcElementLimit, relaxedGcParams } from './relaxed-gc.js';
+-import { createInputReader } from './input-reader.js';
++import { createInputReader, createRuntimeWithPrefetch } from './input-reader.js';
+ import { bufferScratchFile, cacheSceneScratch } from './reader-scratch.js';
+ import { viewerTheme } from './viewer-theme.js';
+
+@@ -116,7 +116,7 @@ self.onmessage = async ({ data }) => {
+     let maxWindowBytes = 0;
+     let lastLoggedPercent = -1;
+     let checkingContainer = true;
+-    let nextContainerReport = 0;
++    let nextContainerReport = Infinity;
+     const fileReader = new FileReaderSync();
+     const readInput = createInputReader(file, fileReader, revit, length => {
+       totalInputBytes += length;
+@@ -166,7 +166,9 @@ self.onmessage = async ({ data }) => {
+         }
+       }
+     }
+-    const { getAssemblyExports, getConfig, localHeapViewU8, Module, setModuleImports } = await runtime.create();
++    const { getAssemblyExports, getConfig, localHeapViewU8, Module, setModuleImports } = geometry
++      ? await createRuntimeWithPrefetch(runtime, readInput, budget)
++      : await runtime.create();
+     if (geometry) setModuleImports('operation', geometry.imports);
+     if (threaded)
+       console.debug('IOExtend shared heap', localHeapViewU8().buffer instanceof SharedArrayBuffer);
+@@ -273,11 +275,7 @@ self.onmessage = async ({ data }) => {
+     const { Program } = exports;
+     if (geometry) {
+       // Prepare the bridge now. The first partition starts workers after the GC decision.
+-      const startup = await Promise.allSettled([
+-        geometry.start(Program, () => localHeapViewU8().byteLength, localHeapViewU8, { deferUntilPartitions: true }),
+-        readInput.prefetch(budget),
+-      ]);
+-      for (const result of startup) if (result.status === 'rejected') throw result.reason;
++      await geometry.start(Program, () => localHeapViewU8().byteLength, localHeapViewU8, { deferUntilPartitions: true });
+     }
+     if (decoders) await decoders.connect(Program, localHeapViewU8);
+     if (partitionInflater) {

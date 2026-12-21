@@ -1,0 +1,174 @@
+diff --git a/site/geometry-pool.test.mjs b/site/geometry-pool.test.mjs
+index b161121..4f1d7f8 100644
+--- a/site/geometry-pool.test.mjs
++++ b/site/geometry-pool.test.mjs
+@@ -1,6 +1,7 @@
+ import assert from 'node:assert/strict';
+ import test from 'node:test';
+ import { createGeometryBridge, createGeometryPool } from './wwwroot/geometry-pool.js';
++import { startGeometryDecoder } from './wwwroot/geometry-decode-worker.js';
+
+ function fakeWorkers(t, fail = false, deferred = false) {
+   const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+@@ -45,6 +46,84 @@ function fakeWorkers(t, fail = false, deferred = false) {
+   return workers;
+ }
+
++test('another completion before sleeping dispatches waiting work without losing the head reply', async t => {
++  const workers = fakeWorkers(t, false, true);
++  const pool = await createGeometryPool(2);
++  t.after(() => pool.stop());
++  assert.ok(pool.configure('{}', false));
++  const [first, second, third] = [41, 42, 43].map(value => pool.submit(Uint8Array.of(value)));
++  const signal = workers[0].slot.completions;
++  assert.ok(signal instanceof Int32Array);
++  assert.equal(workers[1].slot.completions, signal);
++  const wait = Atomics.wait;
++  let count = 0;
++  t.mock.method(Atomics, 'wait', (array, index, expected, timeout) => {
++    assert.equal(array, signal);
++    assert.equal(index, 0);
++    assert.equal(expected, count);
++    assert.ok(timeout > 0 && timeout <= 30_000);
++    if (count++ === 0) {
++      workers[1].finish();
++    } else {
++      assert.equal(count, 2);
++      assert.deepEqual(workers[1].decoded, [42, 43]);
++      workers[0].finish();
++    }
++    Atomics.add(signal, 0, 1);
++    return wait(array, index, expected, 0);
++  });
++  assert.equal(pool.collect(first)[0], 41);
++  workers[1].finish();
++  assert.equal(pool.collect(second)[0], 42);
++  assert.equal(pool.collect(third)[0], 43);
++  assert.equal(count, 2);
++  assert.equal(pool.stats().failures, 0);
++});
++
++test('completion is published after geometry, names and errors, independently of configuration', async t => {
++  const previous = Object.getOwnPropertyDescriptor(globalThis, 'self');
++  const messages = [];
++  Object.defineProperty(globalThis, 'self', { configurable: true, value: { postMessage: data => messages.push(data) } });
++  t.after(() => {
++    if (previous) Object.defineProperty(globalThis, 'self', previous);
++    else delete globalThis.self;
++  });
++  const runner = {
++    ConfigureSourceGeometryWorker() {},
++    DecodeSourceGeometryPacket: () => Uint8Array.of(7),
++    ScanSourceNames: () => Uint8Array.of(1, 2, 3, 4),
++  };
++  startGeometryDecoder({ withEnvironmentVariable: () => ({
++    create: async () => ({
++      getAssemblyExports: async () => ({ Program: runner }),
++      getConfig: () => ({}),
++      localHeapViewU8: () => new Uint8Array(1234),
++    }),
++  }) });
++  const state = new Int32Array(new SharedArrayBuffer(12));
++  const completions = new Int32Array(new SharedArrayBuffer(4));
++  const output = new Uint8Array(32);
++  const send = data => self.onmessage({ data });
++  await send({ slot: { state, completions, input: new Uint8Array(8), output } });
++  assert.deepEqual(messages, [{ ready: true }]);
++  await send({ schema: '{}' });
++  assert.equal(Atomics.load(completions, 0), 0);
++  const states = [];
++  const notify = Atomics.notify;
++  t.mock.method(Atomics, 'notify', (array, index) => {
++    if (array === completions) states.push([Atomics.load(state, 0), Atomics.load(array, index)]);
++    return notify(array, index);
++  });
++  await send({ decode: true });
++  assert.equal(output[4], 7);
++  await send({ decode: true, scanNames: true });
++  assert.deepEqual([...output.subarray(0, 4)], [1, 2, 3, 4]);
++  runner.DecodeSourceGeometryPacket = () => { throw new Error('test failure'); };
++  await send({ decode: true });
++  assert.match(messages.at(-1).error, /test failure/);
++  assert.deepEqual(states, [[2, 1], [2, 2], [-1, 3]]);
++});
++
+ test('geometry replies remain readable after the worker slot is reused', async t => {
+   const workers = fakeWorkers(t);
+   const pool = await createGeometryPool(2);
+diff --git a/site/wwwroot/geometry-decode-worker.js b/site/wwwroot/geometry-decode-worker.js
+index a6c4a9d..aaec797 100644
+--- a/site/wwwroot/geometry-decode-worker.js
++++ b/site/wwwroot/geometry-decode-worker.js
+@@ -46,12 +46,19 @@ async function handleMessage(dotnet, data) {
+       Atomics.store(state, 2, runtime.localHeapViewU8().byteLength);
+       Atomics.store(state, 0, 2);
+     }
+-    Atomics.notify(state, 0);
++    if (data.decode) signalCompletion();
++    else Atomics.notify(state, 0);
+   } catch (error) {
+     if (slot) {
+       Atomics.store(slot.state, 0, -1);
+       Atomics.notify(slot.state, 0);
++      signalCompletion();
+     }
+     self.postMessage({ error: String(error) });
+   }
+ }
++
++function signalCompletion() {
++  Atomics.add(slot.completions, 0, 1);
++  Atomics.notify(slot.completions, 0);
++}
+diff --git a/site/wwwroot/geometry-pool.js b/site/wwwroot/geometry-pool.js
+index 231a6c1..e168629 100644
+--- a/site/wwwroot/geometry-pool.js
++++ b/site/wwwroot/geometry-pool.js
+@@ -6,6 +6,7 @@ const timeout = 30_000;
+ export async function createGeometryPool(capacity, binary, useReaderRuntime = false) {
+   const decoder = new URL(useReaderRuntime ? './geometry-reader-decoder.js' : './geometry-decoder.js', import.meta.url);
+   const slots = [];
++  const completions = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+   let stopped = false;
+   let submitted = 0;
+   let directInputBytes = 0;
+@@ -33,6 +34,7 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
+   try {
+     for (let index = 0; index < capacity; index++) {
+       const slot = {
++        completions,
+         state: new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT)),
+         input: new Uint8Array(new SharedArrayBuffer(inputLimit)),
+         output: new Uint8Array(new SharedArrayBuffer(outputLimit)),
+@@ -46,6 +48,8 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
+         worker.onerror = () => {
+           Atomics.store(slot.state, 0, -1);
+           Atomics.notify(slot.state, 0);
++          Atomics.add(completions, 0, 1);
++          Atomics.notify(completions, 0);
+           reject(new Error('Could not start the Revit geometry worker.'));
+         };
+       });
+@@ -151,16 +155,20 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
+   function waitFor(job) {
+     const started = performance.now();
+     for (;;) {
++      // Snapshot before reaping. A completion between the scan and wait must prevent sleeping.
++      const observed = Atomics.load(completions, 0);
+       reap();
+       if (stopped) break;
+       dispatch();
+       if (stopped || job.reply) break;
+       const slot = job.slot && !job.reply ? job.slot : slots.find(item => item.job);
+-      if (!slot || performance.now() - started > timeout) {
++      const remaining = timeout - (performance.now() - started);
++      if (!slot || remaining <= 0) {
+         fail();
+         break;
+       }
+-      Atomics.wait(slot.state, 0, 1, 2);
++      // Any free slot can take the next queued packet, regardless of collection order.
++      Atomics.wait(completions, 0, observed, remaining);
+     }
+     waitMs += performance.now() - started;
+     return !stopped && job.reply !== undefined;
