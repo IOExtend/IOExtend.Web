@@ -403,7 +403,10 @@ async function drop(target, files) {
       `The initial portrait framing keeps the model inside the viewport (${framing?.extent})`);
 
     const assertStatusCard = async label => {
-      const layout = await page.evaluate(() => {
+      const tools = await Promise.all((await viewer.locator('.ioviewer-rail-button:visible').all())
+        .map(button => button.boundingBox()));
+      assert(tools.length, `${label}: the viewer shows its tool rail`);
+      const layout = await page.evaluate(tools => {
         const workspace = document.querySelector('#workspace').getBoundingClientRect();
         const header = document.querySelector('.site-header').getBoundingClientRect();
         const bar = document.querySelector('#status-bar').getBoundingClientRect();
@@ -415,14 +418,26 @@ async function drop(target, files) {
           const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
           return rect.bottom <= header.bottom && Boolean(hit?.closest('.tools-nav'));
         });
+        const toolsReachable = tools.every(({ x, y, width, height }) =>
+          !document.elementFromPoint(x + width / 2, y + height / 2)?.closest('#status-bar'));
+        const progress = document.querySelector('#open-progress');
+        const progressFits = progress.hidden
+          || document.querySelector('#open-meter').getBoundingClientRect().width >= 40
+          && [...progress.children].every(node => {
+            const rect = node.getBoundingClientRect();
+            return rect.right <= action.left || rect.left >= action.right
+              || rect.bottom <= action.top || rect.top >= action.bottom;
+          });
         return {
           bar: { top: bar.top, bottom: bar.bottom, left: bar.left, right: bar.right },
           workspace: { top: workspace.top, bottom: workspace.bottom },
           action: { top: action.top, bottom: action.bottom, width: action.width, height: action.height },
           viewport: { width: innerWidth, height: innerHeight },
           navReachable,
+          toolsReachable,
+          progressFits,
         };
-      });
+      }, tools);
       assert(layout.bar.top >= layout.workspace.top && layout.bar.bottom <= layout.workspace.bottom,
         `${label}: the status card stays inside the workspace`);
       assert(layout.bar.left >= 0 && layout.bar.right <= layout.viewport.width,
@@ -431,20 +446,26 @@ async function drop(target, files) {
         && layout.action.top >= layout.workspace.top && layout.action.bottom <= layout.workspace.bottom,
         `${label}: the status action stays inside the workspace`);
       assert(layout.navReachable, `${label}: the site navigation stays reachable`);
+      assert(layout.toolsReachable, `${label}: the viewer tool rail stays reachable`);
+      assert(layout.progressFits, `${label}: the progress meter stays visible and clear of the status action`);
     };
 
-    await page.setViewportSize({ width: 320, height: 320 });
-    await page.locator('#file-input').setInputFiles(rvtPath);
-    await progress.waitFor();
-    await page.getByRole('button', { name: 'Отменить' }).waitFor();
-    await assertStatusCard('Starting a replacement on a short window');
-    await page.getByRole('button', { name: 'Отменить' }).click();
-    await status.getByText('Открытие модели отменено.').waitFor();
+    for (const [width, height] of [[320, 320], [620, 480], [1366, 480]]) {
+      await page.setViewportSize({ width, height });
+      await page.locator('#file-input').setInputFiles(rvtPath);
+      await progress.waitFor();
+      await page.getByRole('button', { name: 'Отменить' }).waitFor();
+      await assertStatusCard(`Starting a replacement at ${width}x${height}`);
+      await page.getByRole('button', { name: 'Отменить' }).click();
+      await status.getByText('Открытие модели отменено.').waitFor();
+    }
 
-    await page.setViewportSize({ width: 320, height: 256 });
-    await drop(portraitFrame, [{ name: 'unsupported.ifc', bytes: 'AQ==' }]);
-    await status.getByText('Выберите файл RVT, RFA или NWC.').waitFor();
-    await assertStatusCard('A status message on a short window');
+    for (const [width, height] of [[320, 256], [1366, 480]]) {
+      await page.setViewportSize({ width, height });
+      await drop(portraitFrame, [{ name: 'unsupported.ifc', bytes: 'AQ==' }]);
+      await status.getByText('Выберите файл RVT, RFA или NWC.').waitFor();
+      await assertStatusCard(`A status message at ${width}x${height}`);
+    }
 
     assert.deepEqual(errors, []);
     assert.deepEqual(unexpectedRequests, []);
