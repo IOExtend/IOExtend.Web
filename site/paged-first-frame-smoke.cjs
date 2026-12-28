@@ -38,7 +38,7 @@ async function main() {
       const requested = new URL(request.url());
       if (/^https?:$/.test(requested.protocol) && requested.origin !== origin)
         externalOrigins.add(requested.origin);
-      if (/\/dotnet\.native\.[^/]+\.wasm$/.test(requested.pathname))
+      if (/\/dotnet\.native(?:\.[^/]+)?\.wasm$/.test(requested.pathname))
         runtimes.push(requested.pathname);
     });
     page.on('console', message => {
@@ -100,14 +100,14 @@ async function main() {
       const view = window.__ioviewerMeshLod;
       if (!view) throw new Error('Expected the paged viewer.');
       const { manifest } = view;
-      const propertyIndex = manifest.elements.findIndex(element => element.size > 0);
-      const response = await window.IOVIEWER_MESH_SOURCE.fetch('/elements/' + propertyIndex);
-      const element = await response.json();
+      let propertyRead = false;
+      for (const { id } of manifest.elements) {
+        const properties = await window.IOVIEWER_LOAD_PROPERTIES(id, new AbortController().signal);
+        if (propertyRead = Object.keys(properties).length > 0) break;
+      }
       const { draws, triangles } = view.stats();
       return {
-        elements: manifest.elements.length, pages: manifest.pages.length, draws, triangles,
-        propertyRead: response.ok && element.id === manifest.elements[propertyIndex]?.id
-          && Object.keys(element.properties ?? {}).length > 0,
+        elements: manifest.elements.length, pages: manifest.pages.length, draws, triangles, propertyRead,
       };
     });
     assert.equal(externalOrigins.size, 0, 'The viewer contacted an external origin.');

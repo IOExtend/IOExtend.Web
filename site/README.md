@@ -125,8 +125,34 @@ Service Worker. При первом посещении он перезагруж
 Для сборки постраничного просмотрщика с ранним кадром передайте `-p:IOExtendEarlyGeometry=true`
 вместе с `-p:IOViewerSource=/path/to/IOViewer`. Нужна ревизия RvtIO с поддержкой ранней геометрии
 и включённым хранилищем разделов. При открытии RVT по обычному URL просмотрщик показывает доступную
-часть геометрии и продолжает строить полную сцену. Свойства доступны после загрузки полной сцены.
+часть геометрии и продолжает строить полную сцену.
 Параметр `?early-rvt=0` отключает ранний кадр для контрольного замера.
+
+При постраничном просмотре полная модель появляется до записи свойств элементов. Читатель дописывает их в отдельный
+временный файл, а панель свойств выбранного элемента дожидается его. Замер `ioextend:properties` идёт от начала
+открытия до готовности свойств всех элементов. Если запись свойств прервётся, модель останется на экране, а сайт
+предложит открыть файл ещё раз. Нужна ревизия IOViewer с `ClusterSourceWriter.WriteProperties`.
+
+Файл `triangles` хранит грани и параметры модели, поэтому он удаляется только после записи свойств. Пока готовятся страницы,
+в OPFS одновременно лежат он, сами страницы и файл свойств. Для RVT и RFA читатель на NativeAOT
+или со сборкой `IOExtendPooledGc` передаёт исходник страниц прямо из памяти и записывает его в OPFS, только если он больше
+1,5 ГБ или для него не хватило памяти. В остальных случаях исходник страниц идёт через OPFS. Если новый файл выбран до конца записи
+свойств, сайт сначала дожидается её, чтобы в памяти не работали два читателя.
+
+Читатель просмотрщика можно собрать компилятором NativeAOT-LLVM вместо Mono AOT. Проект `native-aot` использует те же
+исходники и тот же интерфейс JavaScript. Соберите его и передайте папку с результатом сборке сайта:
+
+```powershell
+dotnet publish native-aot/IOExtend.Reader.csproj -c Release -o ../artifacts/reader -p:IOExtendEarlyGeometry=true -p:RvtIOProgressSource=/path/to/RvtIO -p:IOViewerSource=/path/to/IOViewer
+dotnet publish IOExtend.Web.csproj -c Release -o publish-web-aot -p:IOExtendAot=false -p:IOExtendEarlyGeometry=true "-p:IOExtendNativeReader=$(Resolve-Path ../artifacts/reader)" -p:RvtIOProgressSource=/path/to/RvtIO -p:IOViewerSource=/path/to/IOViewer
+```
+
+Пакеты `Microsoft.DotNet.ILCompiler.LLVM` публикуются в экспериментальном источнике NuGet
+`https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-experimental/nuget/v3/index.json`, версия закреплена в проекте.
+Это предварительная версия без официальной поддержки. Компилятору нужен Emscripten 3.1.56. Чтобы взять его из рабочей
+нагрузки `wasm-tools-net10`, передайте в `-p:EmscriptenSdkToolsPath` папку `tools` её пакета `Microsoft.NET.Runtime.Emscripten.3.1.56.Sdk`
+и задайте переменные `EM_CONFIG`, `EM_CACHE`, `EMSDK_PYTHON`, `DOTNET_EMSCRIPTEN_LLVM_ROOT`, `DOTNET_EMSCRIPTEN_BINARYEN_ROOT` и
+`DOTNET_EMSCRIPTEN_NODE_JS`. Экспорт и даунгрейд остаются на Mono. Настройки сборщика мусора лежат в `wwwroot/native-aot-gc.js`.
 
 При чтении геометрии по схеме исходного файла ядро с поддержкой `IQueue.IsPending`
 может разбирать записи из временного хранилища во время ожидания ответа воркера.

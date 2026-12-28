@@ -48,7 +48,8 @@ export function bufferScratchFile(file, budget) {
         if (end > limit) commit();
         else {
           try {
-            resize(Math.min(limit, Math.ceil(end / growth) * growth));
+            // Each growth walks the whole buffer again, so steps of a fixed size cost seconds in a buffer of gigabytes.
+            resize(Math.min(limit, Math.ceil((end + end / 16) / growth) * growth));
           } catch (error) {
             if (!(error instanceof RangeError)) throw error;
             commit();
@@ -75,6 +76,72 @@ export function bufferScratchFile(file, budget) {
         budget.available += buffer.byteLength;
         buffer = undefined;
       }
+      file.close();
+    },
+  };
+}
+
+// Keeps an empty file in memory, in blocks that another worker can take. Past the limit, or when there is no memory for
+// one more block, the bytes go to the file.
+export function memoryScratchFile(file, limit, blockBytes = 64 * 1024 * 1024) {
+  let blocks = [];
+  let size = 0;
+
+  // Calls back with each part of a range that lies in one block.
+  function split(at, count, part) {
+    for (let done = 0; done < count;) {
+      const inside = (at + done) % blockBytes;
+      const length = Math.min(count - done, blockBytes - inside);
+      part(new Uint8Array(blocks[Math.floor((at + done) / blockBytes)], inside, length), done);
+      done += length;
+    }
+  }
+
+  function commit() {
+    if (!blocks) return;
+    // Past a buffer in front of the file, which would hold the bytes in memory again and drop them on close.
+    file.commit?.();
+    split(0, size, (bytes, at) => {
+      for (let done = 0; done < bytes.length;) {
+        const written = file.write(bytes.subarray(done), { at: at + done });
+        if (written <= 0) throw new Error('view.scratchFailed');
+        done += written;
+      }
+    });
+    blocks = undefined;
+  }
+
+  return {
+    read(destination, { at }) {
+      if (!blocks) return file.read(destination, { at });
+      const count = Math.min(destination.byteLength, Math.max(0, size - at));
+      split(at, count, (bytes, done) => destination.set(bytes, done));
+      return count;
+    },
+    write(source, { at }) {
+      const end = at + source.byteLength;
+      if (blocks && end > limit) commit();
+      try {
+        while (blocks && blocks.length * blockBytes < end) blocks.push(new ArrayBuffer(blockBytes));
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        commit();
+      }
+      if (!blocks) return file.write(source, { at });
+      split(at, source.byteLength, (bytes, done) => bytes.set(source.subarray(done, done + bytes.length)));
+      size = Math.max(size, end);
+      return source.byteLength;
+    },
+    commit,
+    // Gives the bytes away without writing them to the file. Undefined when the file already holds them.
+    take() {
+      if (!blocks) return undefined;
+      const taken = { blocks, blockBytes, size };
+      blocks = undefined;
+      return taken;
+    },
+    close() {
+      blocks = undefined;
       file.close();
     },
   };

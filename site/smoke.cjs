@@ -59,7 +59,7 @@ async function drop(target, files) {
       if (text === 'IOExtend shared heap true') sharedHeapSeen = true;
       if (text.startsWith('IOExtend source records: ')) sourceSchemaSeen = true;
       if (text.startsWith('IOExtend memory ')) memoryUpdates.push(JSON.parse(text.slice('IOExtend memory '.length)));
-      if (text.startsWith('IOExtend scene ')) sceneMetrics = JSON.parse(text.slice('IOExtend scene '.length));
+      if (text.startsWith('IOExtend scene {')) sceneMetrics = JSON.parse(text.slice('IOExtend scene '.length));
       if (text.startsWith('IOExtend partitions released '))
         partitionRelease = { ...JSON.parse(text.slice('IOExtend partitions released '.length)), beforeScene: !sceneMetrics };
     });
@@ -141,15 +141,17 @@ async function drop(target, files) {
         if (!view) { await window.__ioviewer.ready; return null; }
         await view.ready;
         const { manifest } = view;
-        const index = manifest.elements.findIndex(element => element.size > 0);
-        const property = index >= 0 && await (await globalThis.IOVIEWER_MESH_SOURCE.fetch('/elements/' + index)).json();
-        const entry = Object.values(property?.properties ?? {}).flatMap(Object.entries)
-          .find(([, value]) => typeof value === 'string' && value.trim());
-        if (entry) view.selection.set([index]);
+        let entry;
+        for (let index = 0; index < manifest.elements.length && !entry; index++) {
+          const properties = globalThis.IOVIEWER_LOAD_PROPERTIES
+            ? await globalThis.IOVIEWER_LOAD_PROPERTIES(manifest.elements[index].id, new AbortController().signal) : {};
+          entry = Object.values(properties).flatMap(Object.entries)
+            .find(([, value]) => typeof value === 'string' && value.trim());
+          if (entry) view.selection.set([index]);
+        }
         return { pages: manifest.pages.length, triangles: manifest.triangles,
           hasOverview: manifest.pages.some(page => page.children.length > 0),
-          elements: manifest.elements.length, entry,
-          propertyMatches: property?.id === manifest.elements[index]?.id && index >= 0 };
+          elements: manifest.elements.length, entry };
       });
       assert(await progress.isHidden(), 'Progress disappears on success');
       const updates = await page.evaluate(() => window.openingUpdates);
@@ -173,7 +175,7 @@ async function drop(target, files) {
         }
       }
       if (revit && process.env.IOEXTEND_REQUIRE_PAGED === '1') {
-        assert(paged?.pages > 0 && paged.triangles > 0 && paged.propertyMatches, 'The Revit file shows local pages and element properties');
+        assert(paged?.pages > 0 && paged.triangles > 0, 'The Revit file shows local pages');
         assert.equal(paged.elements, sceneMetrics.elements, 'The page manifest includes every scene element');
         assert(paged.entry, 'The loaded element has a visible property value');
         await frame.waitForFunction(([key, value]) => {
@@ -187,13 +189,11 @@ async function drop(target, files) {
         });
         const number = new Intl.NumberFormat('ru-RU');
         const triangleCount = number.format(paged.triangles);
-        const elementCount = number.format(paged.elements);
         assert(updates.some(update => update.status.includes(
           `Собираем страницы · ${triangleCount} из ${triangleCount} треугольников`)), 'Revit reports all triangles written to pages');
         if (paged.hasOverview)
           assert(updates.some(update => /Готовим обзор · уровень \d+ · .* из .* страниц/.test(update.status)), 'Revit reports overview progress');
-        assert(updates.some(update => update.status.includes(
-          `Готовим свойства элементов · ${elementCount} из ${elementCount}`)), 'Revit reports all elements processed for properties');
+        await page.waitForFunction(() => !document.querySelector('#status').textContent.includes('загружаем свойства элементов'));
         assert(updates.some(update => /Открываем просмотр · .* страниц/.test(update.status)), 'Revit reports the number of pages');
         assert.deepEqual(await page.evaluate(() => window.stagedViewers), [
           { visibility: 'visible', position: 'fixed', opacity: '0', inert: true }
@@ -293,20 +293,31 @@ async function drop(target, files) {
     await waitForScratchCount(0);
     await page.locator('#model-name').getByText('replacement.nwc').waitFor();
 
-    await page.route('**/reader.js', async route => {
-      const response = await route.fetch();
-      const noSpace = `FileSystemSyncAccessHandle.prototype.write = function () {
-        throw new DOMException('No space available for this operation', 'QuotaExceededError');
-      };\n`;
-      await route.fulfill({ response, body: noSpace + await response.text() });
-    });
-    await page.locator('#file-input').setInputFiles(rvtPath);
-    await status.getByText('Не хватило места для временных данных модели.', { exact: false }).waitFor({ timeout: 60000 });
-    await waitForScratchCount(0);
-    await page.locator('#model-name').getByText('replacement.nwc').waitFor();
+    // The reader keeps small models in memory, so the second case also takes its buffer away.
+    for (const buffered of [true, false]) {
+      await page.route('**/reader.js', async route => {
+        const response = await route.fetch();
+        const noSpace = `FileSystemSyncAccessHandle.prototype.write = function () {
+          throw new DOMException('No space available for this operation', 'QuotaExceededError');
+        };\n`;
+        const reader = await response.text();
+        const budget = '{ available: scratchCacheBytes }';
+        assert(reader.includes(budget), 'The reader has a scratch buffer');
+        await route.fulfill({ response, body: noSpace + (buffered ? reader : reader.replace(budget, 'null')) });
+      });
+      await page.locator('#file-input').setInputFiles(rvtPath);
+      if (buffered) {
+        await status.getByText('свойства элементов загрузить не удалось', { exact: false }).waitFor({ timeout: 60000 });
+        await page.locator('#model-name').getByText(basename(rvtPath), { exact: true }).waitFor();
+        await page.locator('#file-input').setInputFiles({ name: 'replacement.nwc', mimeType: '', buffer: await readFile(nwcPath) });
+        await page.locator('#model-name').getByText('replacement.nwc').waitFor();
+      } else await status.getByText('Не хватило места для временных данных модели.', { exact: false }).waitFor({ timeout: 60000 });
+      await waitForScratchCount(0);
+      await page.locator('#model-name').getByText('replacement.nwc').waitFor();
+      await page.unroute('**/reader.js');
+    }
 
-    await page.unroute('**/reader.js');
-    const runtimeLoader = /\/_framework\/dotnet(?:\.[0-9a-f]{24})?\.js$/;
+    const runtimeLoader = /\/_framework\/(?:[0-9a-f]{24}\/dotnet|dotnet(?:\.[0-9a-f]{24})?)\.js$/;
     await page.route(runtimeLoader, route => route.fulfill({
       contentType: 'text/javascript',
       body: `

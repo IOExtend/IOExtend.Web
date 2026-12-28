@@ -123,12 +123,12 @@ function runWorker(open, path, data, startupTimeout, idleTimeout) {
     let worker;
     try { worker = new Worker(new URL(path, import.meta.url), { type: 'module' }); }
     catch (error) { reject(failed(error)); return; }
-    function settle(callback, value) {
+    function settle(callback, value, keepWorker = false) {
       clearTimeout(startup);
       clearTimeout(inactivity);
       signal.removeEventListener('abort', abort);
       worker.onmessage = worker.onmessageerror = worker.onerror = null;
-      worker.terminate();
+      if (!keepWorker) worker.terminate();
       callback(value);
     }
     const abort = () => settle(reject, signal.reason);
@@ -160,14 +160,48 @@ function runWorker(open, path, data, startupTimeout, idleTimeout) {
         settle(reject, Object.assign(new Error(result.error), {
           localized: result.localized, retryable: result.retryable, restartStrict: result.restartStrict,
         }));
-      else if (result?.html || result?.triangles || result?.files) settle(resolve, result);
+      else if (result?.html || result?.files) settle(resolve, result);
+      else if (result?.triangles) {
+        // The model can be shown. The worker goes on with the properties of its elements.
+        settle(resolve, result, true);
+        followProperties(open, worker);
+      }
     };
     const timedOut = () => settle(reject, failed());
     const startup = startupTimeout && setTimeout(timedOut, startupTimeout);
     let inactivity = idleTimeout && setTimeout(timedOut, idleTimeout);
-    try { worker.postMessage(data); }
+    try { worker.postMessage(data, data.cluster?.blocks ?? []); }
     catch (error) { settle(reject, error); }
   });
+}
+
+let strictReader = false;
+function followProperties({ scratch, started }, worker) {
+  scratch.reader = worker;
+  scratch.properties = new Promise((resolve, reject) => {
+    function finish(callback, value) {
+      worker.terminate();
+      scratch.reader = undefined;
+      scratch.directory.removeEntry('triangles').catch(error => console.debug('IOExtend scratch', error.message));
+      callback(value);
+    }
+    worker.onerror = worker.onmessageerror = event => {
+      event.preventDefault();
+      finish(reject, new Error('The reader stopped before the properties were complete.'));
+    };
+    worker.onmessage = async ({ data }) => {
+      if (data?.progress) return;
+      // The message asks to open the file again, and the relaxed collector would run out of memory again.
+      if (data?.restartStrict) strictReader = true;
+      try {
+        if (!data?.properties) throw new Error(data?.error ?? data?.localized?.key);
+        const handle = await scratch.directory.getFileHandle('properties');
+        finish(resolve, { file: await handle.getFile(), index: data.properties });
+        performance.measure('ioextend:properties', { start: started });
+      } catch (error) { finish(reject, error); }
+    };
+  });
+  scratch.properties.catch(() => {});
 }
 
 async function prepareScratch(open) {
@@ -328,6 +362,13 @@ async function openFile(file) {
       }
     }
     if (!result) {
+      // The reader of the shown model may still write its properties, and two readers need twice the memory.
+      const { signal } = open.controller;
+      await Promise.race([
+        displayedScratch?.properties?.catch(() => {}),
+        new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })),
+      ]);
+      signal.throwIfAborted();
       scratchDirectory = await prepareScratch(open);
       const earlyPreview = earlyGeometryEnabled && /\.rvt$/i.test(file.name);
       const readerData = relaxedGc => ({
@@ -336,7 +377,7 @@ async function openFile(file) {
       });
       try {
         try {
-          result = await runWorker(open, readerPath, readerData(readerPath === './reader.js'), readerStartupTimeout);
+          result = await runWorker(open, readerPath, readerData(readerPath === './reader.js' && !strictReader), readerStartupTimeout);
         } catch (error) {
           open.controller.signal.throwIfAborted();
           if (!error.restartStrict) throw error;
@@ -369,7 +410,7 @@ async function openFile(file) {
     if (result.triangles) {
       showProgress(open, { percent: 97, key: 'view.preparePages', completed: result.triangles });
       const { files, pages, html } = await runWorker(open, './mesh-pages-worker.js', {
-        scratchDirectory, triangles: result.triangles,
+        scratchDirectory, triangles: result.triangles, cluster: result.cluster,
         inlineViewer: useViewerIsolation && Boolean(navigator.serviceWorker?.controller),
       });
       showProgress(open, { percent: 99, key: 'view.openPages', completed: pages });
@@ -401,9 +442,21 @@ async function openFile(file) {
     modelName.textContent = file.name;
     performance.measure('ioextend:first-frame', { start: started });
 
-    if (result.errors) showStatus(message('view.readErrors'), true);
-    else if (result.warnings) showStatus(message('view.readWarnings'));
-    else showStatus('');
+    function showResult() {
+      if (result.errors) showStatus(message('view.readErrors'), true);
+      else if (result.warnings) showStatus(message('view.readWarnings'));
+      else showStatus('');
+    }
+    const scratch = displayedScratch;
+    if (scratch?.properties) {
+      showStatus(message('view.loadProperties'));
+      const pending = statusText;
+      const shown = () => displayedScratch === scratch && statusText === pending;
+      scratch.properties.then(() => { if (shown()) showResult(); }, error => {
+        console.warn('IOExtend properties', error);
+        if (shown()) showStatus(message('view.propertiesFailed'), true);
+      });
+    } else showResult();
   } catch (error) {
     if (!open.controller.signal.aborted)
       showStatus(() => t('view.failed', { detail: localize(error.localized ?? error.message) }), true);
@@ -449,6 +502,10 @@ window.addEventListener('message', event => {
   if (event.data?.type === 'ioviewer-drop' && Array.isArray(event.data.files)) openDrop(event.data.files);
   else if (event.data?.type === 'ioviewer-page-request' && displayedFiles)
     viewer.contentWindow.postMessage({ type: 'ioviewer-pages', files: displayedFiles }, '*');
+  else if (event.data?.type === 'ioviewer-properties-request' && displayedScratch?.properties) {
+    const send = properties => event.source.postMessage({ type: 'ioviewer-properties', ...properties }, '*');
+    displayedScratch.properties.then(send, () => send());
+  }
 });
 
 window.addEventListener('dragenter', event => {

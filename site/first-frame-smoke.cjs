@@ -82,7 +82,7 @@ async function main() {
       frameMs: performance.getEntriesByName('smoke:visible-frame').at(-1).duration,
     }));
     assert(Number.isFinite(readyMs) && readyMs > 0 && frameMs >= readyMs, 'Invalid visible-frame timing');
-    const wasm = requests.filter(path => /\/dotnet\.native\.[a-z0-9]+\.wasm$/.test(path));
+    const wasm = requests.filter(path => /\/dotnet\.native(?:\.[a-z0-9]+)?\.wasm$/.test(path));
     assert(wasm.length === 1 && wasm[0].includes('/fast-reader/'),
       `Expected only the fast reader for the visible frame at ${Math.round(frameMs)} ms. WASM requests: ${wasm.join(', ')}`);
     const progress = await page.evaluate(() => window.parameterProgress);

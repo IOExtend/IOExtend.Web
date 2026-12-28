@@ -1,3 +1,6 @@
+#if NATIVE_AOT_READER
+using System.Runtime.InteropServices;
+#endif
 using System.Runtime.InteropServices.JavaScript;
 using System.Runtime.Versioning;
 using IOScene;
@@ -62,7 +65,37 @@ internal static partial class Program
 #endif
 #endif
 
+#if NATIVE_AOT_READER
     private static byte[] OpenModelCore(string name, long length, bool useScratch, bool usePages, bool earlyPreview = false)
+    {
+        try
+        {
+            KeepLowMemory();
+            return ReadModel(name, length, useScratch, usePages, earlyPreview);
+        }
+        catch (Exception error)
+        {
+            // This runtime hands JavaScript an exception without its message.
+            ReportFailure(error is OutOfMemoryException ? nameof(OutOfMemoryException) : error.Message, false);
+            return [];
+        }
+    }
+
+    /// <summary>Leaves free blocks of the smallest size at the start of the heap.</summary>
+    /// <remarks>This compiler tells a pointer to a generic method by its top bit, which it adds to the address of an 8-byte
+    /// descriptor allocated at the first call. A descriptor above 2 GiB loses the mark, and the call traps. The allocator takes
+    /// a block of this size from the freed ones first; every second block stays, so that they do not join into larger ones.</remarks>
+    private static unsafe void KeepLowMemory()
+    {
+        var blocks = new nint[1 << 16];
+        for (int i = 0; i < blocks.Length; i++) blocks[i] = (nint)NativeMemory.Alloc(8);
+        for (int i = 0; i < blocks.Length; i += 2) NativeMemory.Free((void*)blocks[i]);
+    }
+
+    private static byte[] ReadModel(string name, long length, bool useScratch, bool usePages, bool earlyPreview)
+#else
+    private static byte[] OpenModelCore(string name, long length, bool useScratch, bool usePages, bool earlyPreview = false)
+#endif
     {
         if (length <= 0)
             throw new InvalidDataException("emptyFile");
@@ -91,8 +124,14 @@ internal static partial class Program
 #if LOCAL_MESH_PAGES
         if (usePages && scene.Geometries.All(geometry => geometry.Topology == SceneTopology.Triangles))
         {
-            using var cluster = new BufferedStream(new BrowserScratchStream(), 64 * 1024);
-            ReportCluster(ClusterSourceWriter.Export(new ViewerDocument(scene), cluster));
+            var document = new ViewerDocument(scene);
+            long triangles;
+            using (var cluster = new BufferedStream(new BrowserScratchStream(), 64 * 1024))
+                triangles = ClusterSourceWriter.Export(document, cluster, new HtmlViewerOptions { IncludeProperties = false });
+            // The page opens on the cluster source. The same scratch stream now leads to the file of the properties.
+            ReportCluster(triangles);
+            using var properties = new BufferedStream(new BrowserScratchStream(), 64 * 1024);
+            ClusterSourceWriter.WriteProperties(document, properties);
             return [];
         }
 #endif
@@ -105,7 +144,9 @@ internal static partial class Program
 #if BROWSER_THREADS
     [JSImport("reportHtml", "viewer")]
     private static partial void ReportHtml(byte[] html);
+#endif
 
+#if BROWSER_THREADS || NATIVE_AOT_READER
     [JSImport("reportFailure", "viewer")]
     private static partial void ReportFailure(string detail, bool parallelFailure);
 #endif

@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { viewerTheme } from './wwwroot/viewer-theme.js';
 
 const viewer = resolve(process.argv[2], 'src/IOViewer/Viewer');
@@ -14,6 +15,7 @@ const [{ outputFiles }, { outputFiles: storage }, css] = await Promise.all([
       resolveDir: viewer,
       sourcefile: 'paged-frame.js',
     },
+    alias: { '#element-properties': fileURLToPath(output('element-properties.js')) },
     bundle: true, minify: true, format: 'esm', write: false,
   }),
   build({
