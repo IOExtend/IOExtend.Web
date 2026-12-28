@@ -389,8 +389,14 @@ h1 { margin: 0; font-size: 2rem; line-height: 1.12; letter-spacing: -.02em; text
   .tools-nav a { gap: .34rem; padding-inline: .5rem; font-size: .8rem; }
 }
 @media (max-height: 480px) and (max-width: 1160px) {
-  /* On short windows up to this width there is no room above the viewer toolbar, so the card covers the scene from the top. */
+  /* On short windows the card starts at the top of the scene. */
   #workspace { --card-inset: 12px auto auto var(--card-left, 12px); --card-max-height: calc(100% - 24px); }
+}
+@media (max-height: 480px) and (max-width: 599px) {
+  /* Leave room for the compact two-row toolbar in viewer-theme.js. */
+  #workspace { --card-inset: 8px auto auto var(--card-left, 12px); --card-max-height: calc(100% - 126px); }
+  #workspace:has(#drop-area[hidden]) #status-bar { gap: .375rem; padding: .25rem .5rem; }
+  #workspace:has(#drop-area[hidden]) #open-progress { gap: .1rem .3rem; }
 }
 @media (max-height: 600px) {
   /* The viewer's tool rail runs down the left side, so on short windows the card starts beside it. */

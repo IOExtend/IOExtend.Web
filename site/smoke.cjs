@@ -403,10 +403,15 @@ async function drop(target, files) {
       `The initial portrait framing keeps the model inside the viewport (${framing?.extent})`);
 
     const assertStatusCard = async label => {
-      const tools = await Promise.all((await viewer.locator('.ioviewer-rail-button:visible').all())
+      const buttonBoxes = async selector => Promise.all((await viewer.locator(selector).all())
         .map(button => button.boundingBox()));
-      assert(tools.length, `${label}: the viewer shows its tool rail`);
-      const layout = await page.evaluate(tools => {
+      const [rail, toolbar] = await Promise.all([
+        buttonBoxes('.ioviewer-rail-button:visible'),
+        buttonBoxes('.ioviewer-toolbar .ioviewer-tool:visible'),
+      ]);
+      assert(rail.length, `${label}: the viewer shows its tool rail`);
+      assert(toolbar.length, `${label}: the viewer shows its bottom toolbar`);
+      const layout = await page.evaluate(({ rail, toolbar }) => {
         const workspace = document.querySelector('#workspace').getBoundingClientRect();
         const header = document.querySelector('.site-header').getBoundingClientRect();
         const bar = document.querySelector('#status-bar').getBoundingClientRect();
@@ -418,8 +423,8 @@ async function drop(target, files) {
           const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
           return rect.bottom <= header.bottom && Boolean(hit?.closest('.tools-nav'));
         });
-        const toolsReachable = tools.every(({ x, y, width, height }) =>
-          !document.elementFromPoint(x + width / 2, y + height / 2)?.closest('#status-bar'));
+        const clearOfStatus = buttons => buttons.every(box => box &&
+          !document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest('#status-bar'));
         const progress = document.querySelector('#open-progress');
         const progressFits = progress.hidden
           || document.querySelector('#open-meter').getBoundingClientRect().width >= 40
@@ -434,10 +439,11 @@ async function drop(target, files) {
           action: { top: action.top, bottom: action.bottom, width: action.width, height: action.height },
           viewport: { width: innerWidth, height: innerHeight },
           navReachable,
-          toolsReachable,
+          railReachable: clearOfStatus(rail),
+          toolbarReachable: clearOfStatus(toolbar),
           progressFits,
         };
-      }, tools);
+      }, { rail, toolbar });
       assert(layout.bar.top >= layout.workspace.top && layout.bar.bottom <= layout.workspace.bottom,
         `${label}: the status card stays inside the workspace`);
       assert(layout.bar.left >= 0 && layout.bar.right <= layout.viewport.width,
@@ -446,11 +452,12 @@ async function drop(target, files) {
         && layout.action.top >= layout.workspace.top && layout.action.bottom <= layout.workspace.bottom,
         `${label}: the status action stays inside the workspace`);
       assert(layout.navReachable, `${label}: the site navigation stays reachable`);
-      assert(layout.toolsReachable, `${label}: the viewer tool rail stays reachable`);
+      assert(layout.railReachable, `${label}: the viewer tool rail stays reachable`);
+      assert(layout.toolbarReachable, `${label}: the viewer bottom toolbar stays reachable`);
       assert(layout.progressFits, `${label}: the progress meter stays visible and clear of the status action`);
     };
 
-    for (const [width, height] of [[320, 320], [620, 480], [1366, 480]]) {
+    for (const [width, height] of [[320, 320], [320, 481], [620, 480], [1366, 480]]) {
       await page.setViewportSize({ width, height });
       await page.locator('#file-input').setInputFiles(rvtPath);
       await progress.waitFor();
