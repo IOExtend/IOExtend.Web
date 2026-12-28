@@ -344,8 +344,8 @@ h1 { margin: 0; font-size: 2rem; line-height: 1.12; letter-spacing: -.02em; text
 }
 
 .viewer-frame { display: block; flex: 1; width: 100%; min-height: 0; border: 0; }
-/* The sandboxed viewer needs a frame inside the viewport to draw its first WebGL frame. */
-.viewer-loading { position: fixed; inset: 0; opacity: 0; }
+/* Stage the sandboxed viewer at the final viewer box so it draws its first WebGL frame at the settled size. */
+.viewer-loading { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
 
 @media (max-width: 1240px) {
   #replace-file { width: 40px; min-height: 40px; padding: 0; justify-content: center; }

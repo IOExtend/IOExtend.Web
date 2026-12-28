@@ -358,6 +358,48 @@ async function drop(target, files) {
       await holdingTab.close();
     }
 
+    // The portrait staged viewer has the final height before its first frame, so the initial camera fit frames the model.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => {
+      window.portraitStagedBox = undefined;
+      const observer = new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (!node.matches?.('iframe.viewer-loading')) continue;
+            const { x, y, width, height } = node.getBoundingClientRect();
+            window.portraitStagedBox = { x, y, width, height };
+            observer.disconnect();
+          }
+        }
+      });
+      observer.observe(document.querySelector('#workspace'), { childList: true });
+    });
+    await page.locator('#file-input').setInputFiles(rvtPath);
+    await page.locator('#model-name').getByText(basename(rvtPath), { exact: true }).waitFor({ timeout: 420000 });
+    await viewer.locator('#ioviewer-canvas').waitFor();
+    const portraitFrame = await page.locator('#viewer').elementHandle().then(handle => handle.contentFrame());
+    await portraitFrame.waitForFunction(() => Boolean(window.__ioviewerMeshLod));
+    const portraitBox = await page.locator('#viewer').boundingBox();
+    const stagedBox = await page.evaluate(() => window.portraitStagedBox);
+    assert(stagedBox, 'The portrait opening staged a viewer frame');
+    assert.deepEqual(stagedBox, portraitBox, 'The staged viewer has the final portrait size before the first frame');
+    const framing = await portraitFrame.evaluate(async () => {
+      const view = window.__ioviewerMeshLod;
+      await view.ready;
+      const { camera } = view.controls;
+      camera.updateMatrixWorld();
+      const box = view.manifest.focus ?? view.manifest;
+      const projected = [];
+      for (const x of [box.min[0], box.max[0]])
+        for (const y of [box.min[1], box.max[1]])
+          for (const z of [box.min[2], box.max[2]]) {
+            const point = camera.position.clone().set(x, y, z).project(camera);
+            projected.push([point.x, point.y]);
+          }
+      return { extent: Math.max(...projected.flatMap(([x, y]) => [Math.abs(x), Math.abs(y)])) };
+    });
+    assert(framing.extent <= 1.01, `The initial portrait framing keeps the model inside the viewport (${framing.extent})`);
+
     assert.deepEqual(errors, []);
     assert.deepEqual(unexpectedRequests, []);
     console.log('Browser smoke passed: drag and drop, progress, cancellation and scratch cleanup, invalid inputs, WebGL and no external requests.');
