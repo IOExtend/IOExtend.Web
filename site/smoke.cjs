@@ -81,8 +81,8 @@ async function drop(target, files) {
         for (const record of records) {
           for (const node of record.addedNodes) {
             if (!node.matches?.('iframe.viewer-loading')) continue;
-            const { visibility, position, opacity } = getComputedStyle(node);
-            window.stagedViewers.push({ visibility, position, opacity, inert: node.inert });
+            const { visibility, opacity } = getComputedStyle(node);
+            window.stagedViewers.push({ visibility, opacity, inert: node.inert });
           }
         }
       }).observe(document.querySelector('#workspace'), { childList: true });
@@ -196,7 +196,7 @@ async function drop(target, files) {
           `Готовим свойства элементов · ${elementCount} из ${elementCount}`)), 'Revit reports all elements processed for properties');
         assert(updates.some(update => /Открываем просмотр · .* страниц/.test(update.status)), 'Revit reports the number of pages');
         assert.deepEqual(await page.evaluate(() => window.stagedViewers), [
-          { visibility: 'visible', position: 'fixed', opacity: '0', inert: true }
+          { visibility: 'visible', opacity: '0', inert: true }
         ], 'The sandboxed renderer can draw while the model is opening');
         assert.equal(await page.locator('#viewer').evaluate(node => node.inert), false,
           'The viewer accepts interactions after the first frame');
@@ -257,8 +257,12 @@ async function drop(target, files) {
       assert.equal(count, expected, await status.textContent());
     };
     await waitForScratchCount(0);
+    const viewerBox = () => page.locator('#viewer').boundingBox();
+    const settledBox = await viewerBox();
     await page.locator('#file-input').setInputFiles(rvtPath);
     await progress.waitFor();
+    assert.deepEqual(await viewerBox(), settledBox, 'Opening progress does not take space from the viewer');
+    assert.equal(settledBox.y + settledBox.height, page.viewportSize().height, 'The viewer reaches the bottom of the window');
     await waitForScratchCount(1);
     await page.waitForFunction(() => {
       const elapsed = document.querySelector('#open-elapsed').textContent;
@@ -352,6 +356,122 @@ async function drop(target, files) {
       await waitForScratchCount(0);
     } finally {
       await holdingTab.close();
+    }
+
+    // The portrait staged viewer has the final height before its first frame, so the initial camera fit frames the model.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => {
+      window.portraitStagedBox = undefined;
+      const observer = new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (!node.matches?.('iframe.viewer-loading')) continue;
+            const { x, y, width, height } = node.getBoundingClientRect();
+            window.portraitStagedBox = { x, y, width, height };
+            observer.disconnect();
+          }
+        }
+      });
+      observer.observe(document.querySelector('#workspace'), { childList: true });
+    });
+    await page.locator('#file-input').setInputFiles(rvtPath);
+    await page.locator('#model-name').getByText(basename(rvtPath), { exact: true }).waitFor({ timeout: 420000 });
+    await viewer.locator('#ioviewer-canvas').waitFor();
+    const portraitFrame = await page.locator('#viewer').elementHandle().then(handle => handle.contentFrame());
+    await portraitFrame.waitForFunction(() => Boolean(window.__ioviewer || window.__ioviewerMeshLod));
+    const portraitBox = await page.locator('#viewer').boundingBox();
+    const stagedBox = await page.evaluate(() => window.portraitStagedBox);
+    assert(stagedBox, 'The portrait opening staged a viewer frame');
+    assert.deepEqual(stagedBox, portraitBox, 'The staged viewer has the final portrait size before the first frame');
+    const framing = await portraitFrame.evaluate(async () => {
+      const view = window.__ioviewerMeshLod;
+      if (!view) return null;
+      await view.ready;
+      const { camera } = view.controls;
+      camera.updateMatrixWorld();
+      const box = view.manifest.focus ?? view.manifest;
+      const projected = [];
+      for (const x of [box.min[0], box.max[0]])
+        for (const y of [box.min[1], box.max[1]])
+          for (const z of [box.min[2], box.max[2]]) {
+            const point = camera.position.clone().set(x, y, z).project(camera);
+            projected.push([point.x, point.y]);
+          }
+      return { extent: Math.max(...projected.flatMap(([x, y]) => [Math.abs(x), Math.abs(y)])) };
+    });
+    assert(!framing || framing.extent <= 1.01,
+      `The initial portrait framing keeps the model inside the viewport (${framing?.extent})`);
+
+    const assertStatusCard = async label => {
+      const buttonBoxes = async selector => Promise.all((await viewer.locator(selector).all())
+        .map(button => button.boundingBox()));
+      const [rail, toolbar] = await Promise.all([
+        buttonBoxes('.ioviewer-rail-button:visible'),
+        buttonBoxes('.ioviewer-toolbar .ioviewer-tool:visible'),
+      ]);
+      assert(rail.length, `${label}: the viewer shows its tool rail`);
+      assert(toolbar.length, `${label}: the viewer shows its bottom toolbar`);
+      const layout = await page.evaluate(({ rail, toolbar }) => {
+        const workspace = document.querySelector('#workspace').getBoundingClientRect();
+        const header = document.querySelector('.site-header').getBoundingClientRect();
+        const bar = document.querySelector('#status-bar').getBoundingClientRect();
+        const cancel = document.querySelector('#cancel');
+        const button = cancel.hidden ? document.querySelector('#dismiss-status') : cancel;
+        const action = button.getBoundingClientRect();
+        const navReachable = [...document.querySelectorAll('.tools-nav a')].every(link => {
+          const rect = link.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          return rect.bottom <= header.bottom && Boolean(hit?.closest('.tools-nav'));
+        });
+        const clearOfStatus = buttons => buttons.every(box => box &&
+          !document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest('#status-bar'));
+        const progress = document.querySelector('#open-progress');
+        const progressFits = progress.hidden
+          || document.querySelector('#open-meter').getBoundingClientRect().width >= 40
+          && [...progress.children].every(node => {
+            const rect = node.getBoundingClientRect();
+            return rect.right <= action.left || rect.left >= action.right
+              || rect.bottom <= action.top || rect.top >= action.bottom;
+          });
+        return {
+          bar: { top: bar.top, bottom: bar.bottom, left: bar.left, right: bar.right },
+          workspace: { top: workspace.top, bottom: workspace.bottom },
+          action: { top: action.top, bottom: action.bottom, width: action.width, height: action.height },
+          viewport: { width: innerWidth, height: innerHeight },
+          navReachable,
+          railReachable: clearOfStatus(rail),
+          toolbarReachable: clearOfStatus(toolbar),
+          progressFits,
+        };
+      }, { rail, toolbar });
+      assert(layout.bar.top >= layout.workspace.top && layout.bar.bottom <= layout.workspace.bottom,
+        `${label}: the status card stays inside the workspace`);
+      assert(layout.bar.left >= 0 && layout.bar.right <= layout.viewport.width,
+        `${label}: the status card stays inside the window`);
+      assert(layout.action.width > 0 && layout.action.height > 0
+        && layout.action.top >= layout.workspace.top && layout.action.bottom <= layout.workspace.bottom,
+        `${label}: the status action stays inside the workspace`);
+      assert(layout.navReachable, `${label}: the site navigation stays reachable`);
+      assert(layout.railReachable, `${label}: the viewer tool rail stays reachable`);
+      assert(layout.toolbarReachable, `${label}: the viewer bottom toolbar stays reachable`);
+      assert(layout.progressFits, `${label}: the progress meter stays visible and clear of the status action`);
+    };
+
+    for (const [width, height] of [[320, 320], [320, 481], [620, 480], [1366, 480]]) {
+      await page.setViewportSize({ width, height });
+      await page.locator('#file-input').setInputFiles(rvtPath);
+      await progress.waitFor();
+      await page.getByRole('button', { name: 'Отменить' }).waitFor();
+      await assertStatusCard(`Starting a replacement at ${width}x${height}`);
+      await page.getByRole('button', { name: 'Отменить' }).click();
+      await status.getByText('Открытие модели отменено.').waitFor();
+    }
+
+    for (const [width, height] of [[320, 256], [1366, 480]]) {
+      await page.setViewportSize({ width, height });
+      await drop(portraitFrame, [{ name: 'unsupported.ifc', bytes: 'AQ==' }]);
+      await status.getByText('Выберите файл RVT, RFA или NWC.').waitFor();
+      await assertStatusCard(`A status message at ${width}x${height}`);
     }
 
     assert.deepEqual(errors, []);

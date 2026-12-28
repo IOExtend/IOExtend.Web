@@ -71,7 +71,7 @@ const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 
       assert.equal(css[1], css[0].replace('site.css', 'operations.css'));
       await page.reload();
       assert.equal(oldCssRequests, 1, 'The updated page does not request the old stylesheet URL.');
-      assert.equal((await logo.boundingBox()).width, 224);
+      assert.equal((await logo.boundingBox()).width, 144);
       assert.equal(await page.locator('.header-inner').evaluate(node => getComputedStyle(node).display), 'grid');
       await page.getByRole('link', { name: 'Экспорт', exact: true }).click();
       await page.getByRole('heading', { name: 'Экспорт модели' }).waitFor();
