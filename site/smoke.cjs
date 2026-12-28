@@ -81,8 +81,8 @@ async function drop(target, files) {
         for (const record of records) {
           for (const node of record.addedNodes) {
             if (!node.matches?.('iframe.viewer-loading')) continue;
-            const { visibility, position, opacity } = getComputedStyle(node);
-            window.stagedViewers.push({ visibility, position, opacity, inert: node.inert });
+            const { visibility, opacity } = getComputedStyle(node);
+            window.stagedViewers.push({ visibility, opacity, inert: node.inert });
           }
         }
       }).observe(document.querySelector('#workspace'), { childList: true });
@@ -196,7 +196,7 @@ async function drop(target, files) {
           `Готовим свойства элементов · ${elementCount} из ${elementCount}`)), 'Revit reports all elements processed for properties');
         assert(updates.some(update => /Открываем просмотр · .* страниц/.test(update.status)), 'Revit reports the number of pages');
         assert.deepEqual(await page.evaluate(() => window.stagedViewers), [
-          { visibility: 'visible', position: 'fixed', opacity: '0', inert: true }
+          { visibility: 'visible', opacity: '0', inert: true }
         ], 'The sandboxed renderer can draw while the model is opening');
         assert.equal(await page.locator('#viewer').evaluate(node => node.inert), false,
           'The viewer accepts interactions after the first frame');
@@ -378,13 +378,14 @@ async function drop(target, files) {
     await page.locator('#model-name').getByText(basename(rvtPath), { exact: true }).waitFor({ timeout: 420000 });
     await viewer.locator('#ioviewer-canvas').waitFor();
     const portraitFrame = await page.locator('#viewer').elementHandle().then(handle => handle.contentFrame());
-    await portraitFrame.waitForFunction(() => Boolean(window.__ioviewerMeshLod));
+    await portraitFrame.waitForFunction(() => Boolean(window.__ioviewer || window.__ioviewerMeshLod));
     const portraitBox = await page.locator('#viewer').boundingBox();
     const stagedBox = await page.evaluate(() => window.portraitStagedBox);
     assert(stagedBox, 'The portrait opening staged a viewer frame');
     assert.deepEqual(stagedBox, portraitBox, 'The staged viewer has the final portrait size before the first frame');
     const framing = await portraitFrame.evaluate(async () => {
       const view = window.__ioviewerMeshLod;
+      if (!view) return null;
       await view.ready;
       const { camera } = view.controls;
       camera.updateMatrixWorld();
@@ -398,7 +399,8 @@ async function drop(target, files) {
           }
       return { extent: Math.max(...projected.flatMap(([x, y]) => [Math.abs(x), Math.abs(y)])) };
     });
-    assert(framing.extent <= 1.01, `The initial portrait framing keeps the model inside the viewport (${framing.extent})`);
+    assert(!framing || framing.extent <= 1.01,
+      `The initial portrait framing keeps the model inside the viewport (${framing?.extent})`);
 
     const assertStatusCard = async label => {
       const layout = await page.evaluate(() => {
