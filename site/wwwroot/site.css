@@ -286,14 +286,18 @@ h1 { margin: 0; font-size: 2rem; line-height: 1.12; letter-spacing: -.02em; text
   /* The viewer keeps this corner free, to the left of its centred toolbar and below its side panels. */
   inset: var(--card-inset, auto auto 12px 12px);
   width: var(--card-width, min(26rem, 50vw - 299px));
+  /* The card stays inside the workspace and its message scrolls before it reaches the site header. */
+  max-height: var(--card-max-height, calc(100% - 24px));
   margin: 0;
+  align-items: stretch;
 }
+#workspace:has(#drop-area[hidden]) #cancel { align-self: center; }
 /* The live region stays rendered, so screen readers announce the first message too. */
 #status-bar:has(#status:empty) { position: absolute; clip-path: inset(50%); }
 #status-bar:has(#status:empty) button { display: none; }
 #status-bar:has(#status[data-error]) { border-color: var(--error); }
-#status-content { flex: 1; min-width: 0; }
-#status { margin: 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#status-content { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; justify-content: center; }
+#status { flex: 0 1 auto; min-height: 0; margin: 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 #status[data-error] { color: var(--error); }
 #cancel { flex: none; min-height: 36px; padding: .25rem .7rem; font-size: inherit; }
 #dismiss-status {
@@ -311,7 +315,7 @@ h1 { margin: 0; font-size: 2rem; line-height: 1.12; letter-spacing: -.02em; text
 #dismiss-status:hover { background: var(--surface-hover); color: var(--ink); }
 #cancel:not([hidden]) + #dismiss-status { display: none; }
 
-#open-progress { display: flex; align-items: center; gap: .6rem; margin-top: .3rem; }
+#open-progress { flex: none; display: flex; align-items: center; gap: .6rem; margin-top: .3rem; }
 #open-meter {
   flex: 1;
   min-width: 0;
@@ -368,21 +372,25 @@ h1 { margin: 0; font-size: 2rem; line-height: 1.12; letter-spacing: -.02em; text
 }
 /* The gap at the top closes on portrait tablets and phones, where the free strip is above the viewer toolbar. */
 @media (max-width: 860px) and (min-height: 481px), (max-width: 599px) {
-  #workspace { --card-inset: auto auto 109px 12px; --card-width: min(24rem, 100% - 24px); }
+  #workspace { --card-inset: auto auto 109px 12px; --card-width: min(24rem, 100% - 24px); --card-max-height: calc(100% - 121px); }
 }
 @media (max-width: 640px) {
   #drop-area { grid-template-columns: minmax(0, 1fr); align-content: center; padding: 2.5rem 2rem; }
   .viewport-illustration img { width: min(100%, 272px); }
 }
 @media (max-width: 575px) {
-  #workspace { --card-inset: auto auto 170px 12px; }
+  #workspace { --card-inset: auto auto 170px 12px; --card-max-height: calc(100% - 182px); }
 }
 @media (max-width: 380px) {
-  #workspace { --card-inset: auto auto 220px 12px; }
+  #workspace { --card-inset: auto auto 220px 12px; --card-max-height: calc(100% - 232px); }
   .header-inner { padding-inline: .75rem .25rem; }
   .brand img { width: 96px; }
   .tools-nav { flex-wrap: wrap; margin-inline-end: -.25rem; }
   .tools-nav a { gap: .34rem; padding-inline: .5rem; font-size: .8rem; }
+}
+@media (max-height: 480px) {
+  /* Above the viewer toolbar there is no room for the card on short windows, so it covers the scene from the top. */
+  #workspace { --card-inset: 12px auto auto 12px; --card-max-height: calc(100% - 24px); }
 }
 @media (max-height: 520px) {
   #drop-area { padding-block: 1.5rem; }

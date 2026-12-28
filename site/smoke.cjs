@@ -400,6 +400,50 @@ async function drop(target, files) {
     });
     assert(framing.extent <= 1.01, `The initial portrait framing keeps the model inside the viewport (${framing.extent})`);
 
+    const assertStatusCard = async label => {
+      const layout = await page.evaluate(() => {
+        const workspace = document.querySelector('#workspace').getBoundingClientRect();
+        const header = document.querySelector('.site-header').getBoundingClientRect();
+        const bar = document.querySelector('#status-bar').getBoundingClientRect();
+        const cancel = document.querySelector('#cancel');
+        const button = cancel.hidden ? document.querySelector('#dismiss-status') : cancel;
+        const action = button.getBoundingClientRect();
+        const navReachable = [...document.querySelectorAll('.tools-nav a')].every(link => {
+          const rect = link.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          return rect.bottom <= header.bottom && Boolean(hit?.closest('.tools-nav'));
+        });
+        return {
+          bar: { top: bar.top, bottom: bar.bottom, left: bar.left, right: bar.right },
+          workspace: { top: workspace.top, bottom: workspace.bottom },
+          action: { top: action.top, bottom: action.bottom, width: action.width, height: action.height },
+          viewport: { width: innerWidth, height: innerHeight },
+          navReachable,
+        };
+      });
+      assert(layout.bar.top >= layout.workspace.top && layout.bar.bottom <= layout.workspace.bottom,
+        `${label}: the status card stays inside the workspace`);
+      assert(layout.bar.left >= 0 && layout.bar.right <= layout.viewport.width,
+        `${label}: the status card stays inside the window`);
+      assert(layout.action.width > 0 && layout.action.height > 0
+        && layout.action.top >= layout.workspace.top && layout.action.bottom <= layout.workspace.bottom,
+        `${label}: the status action stays inside the workspace`);
+      assert(layout.navReachable, `${label}: the site navigation stays reachable`);
+    };
+
+    await page.setViewportSize({ width: 320, height: 320 });
+    await page.locator('#file-input').setInputFiles(rvtPath);
+    await progress.waitFor();
+    await page.getByRole('button', { name: 'Отменить' }).waitFor();
+    await assertStatusCard('Starting a replacement on a short window');
+    await page.getByRole('button', { name: 'Отменить' }).click();
+    await status.getByText('Открытие модели отменено.').waitFor();
+
+    await page.setViewportSize({ width: 320, height: 256 });
+    await drop(portraitFrame, [{ name: 'unsupported.ifc', bytes: 'AQ==' }]);
+    await status.getByText('Выберите файл RVT, RFA или NWC.').waitFor();
+    await assertStatusCard('A status message on a short window');
+
     assert.deepEqual(errors, []);
     assert.deepEqual(unexpectedRequests, []);
     console.log('Browser smoke passed: drag and drop, progress, cancellation and scratch cleanup, invalid inputs, WebGL and no external requests.');
