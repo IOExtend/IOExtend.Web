@@ -257,8 +257,12 @@ async function drop(target, files) {
       assert.equal(count, expected, await status.textContent());
     };
     await waitForScratchCount(0);
+    const viewerBox = () => page.locator('#viewer').boundingBox();
+    const settledBox = await viewerBox();
     await page.locator('#file-input').setInputFiles(rvtPath);
     await progress.waitFor();
+    assert.deepEqual(await viewerBox(), settledBox, 'Opening progress does not take space from the viewer');
+    assert.equal(settledBox.y + settledBox.height, page.viewportSize().height, 'The viewer reaches the bottom of the window');
     await waitForScratchCount(1);
     await page.waitForFunction(() => {
       const elapsed = document.querySelector('#open-elapsed').textContent;
