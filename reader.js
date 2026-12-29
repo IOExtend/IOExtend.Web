@@ -5,6 +5,7 @@ import { relaxedGcElementLimit, relaxedGcParams } from './relaxed-gc.js';
 import { readerGc, strictReaderGc } from './native-aot-gc.js';
 import { createInputReader } from './input-reader.js';
 import { createReadAhead } from './read-ahead.js';
+import { writeBehind } from './scratch-writer.js';
 import { bufferScratchFile, cacheSceneScratch, memoryScratchFile } from './reader-scratch.js';
 import { indexProperties } from './element-properties.js';
 import { viewerTheme } from './viewer-theme.js';
@@ -108,7 +109,9 @@ self.onmessage = async ({ data }) => {
         propertyScratch = bufferScratchFile(await properties.createSyncAccessHandle(), budget);
         for (const name of ['partitions', 'triangles']) {
           const handle = await scratchDirectory.getFileHandle(name, { create: true });
-          const fileHandle = await handle.createSyncAccessHandle();
+          // A large model writes more than its buffers hold, in slots of 256 KB here.
+          const behind = isRvt && largeHeap && crossOriginIsolated && !threaded && file.size > readAheadFileBytes;
+          const fileHandle = behind ? await writeBehind(handle, name === 'partitions' ? 512 : 256) : await handle.createSyncAccessHandle();
           const backing = revit && largeHeap && name === 'triangles' ? cacheSceneScratch(fileHandle) : fileHandle;
           scratch.push(bufferScratchFile(backing, budget));
         }
@@ -248,10 +251,6 @@ self.onmessage = async ({ data }) => {
         self.postMessage({ warnings, errors, triangles, cluster }, cluster?.blocks ?? []);
       },
       reportHtml(bytes) { html = viewerPage(bytes); },
-      reportEarlyHtml(bytes) {
-        try { self.postMessage({ earlyHtml: viewerPage(bytes) }); }
-        catch (error) { console.debug('IOExtend preliminary viewer:', error.message); }
-      },
       reportFailure(detail, parallelFailure) {
         // An error of an imported function comes back from C# with its type name in front.
         failure = Object.assign(new Error(detail.replace(/^Error: /, '')), { parallelFailure });
@@ -304,9 +303,8 @@ self.onmessage = async ({ data }) => {
         Program.EnableBrowserPartitionInflate();
       else partitionInflater.close();
     }
-    const openPaged = data.earlyPreview && Program.OpenPagedModelWithPreview || Program.OpenPagedModel;
-    const bytes = scratch.length === 2 && typeof openPaged === 'function'
-      ? await openPaged(file.name, file.size)
+    const bytes = scratch.length === 2 && typeof Program.OpenPagedModel === 'function'
+      ? await Program.OpenPagedModel(file.name, file.size)
       : await Program.OpenModel(file.name, file.size, scratch.length === 2);
     if (failure) throw failure;
     if (bytes?.length) html = viewerPage(bytes);
