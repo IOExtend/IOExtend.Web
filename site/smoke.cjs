@@ -174,7 +174,21 @@ async function drop(target, files) {
             assert(updates.some(update => update.status.includes(stage)), `RVT reports the opening stage "${stage}"`);
         }
       }
-      if (revit && process.env.IOEXTEND_REQUIRE_PAGED === '1') {
+      if (name.toLowerCase().endsWith('.rfa')) {
+        const family = JSON.parse(await viewer.locator('#ioviewer-meta').textContent()).familyTypes;
+        assert(family, 'The page of a family carries its types');
+        if (family.types.length > 1) {
+          const types = viewer.locator('select.ioviewer-family-type');
+          assert.equal(await types.locator('option').count(), family.types.length, 'The panel lists every type');
+          const other = family.types.findIndex((type, index) => index !== family.saved && !type.refusal);
+          if (other >= 0) {
+            await types.selectOption(String(other));
+            await viewer.locator('.ioviewer-family-state:not([aria-busy]) p').waitFor();
+            assert.equal(await viewer.locator('.ioviewer-family-state strong').count(), 0, 'The page computes another type');
+          }
+        }
+      }
+      if (name.endsWith('.rvt') && process.env.IOEXTEND_REQUIRE_PAGED === '1') {
         assert(paged?.pages > 0 && paged.triangles > 0, 'The Revit file shows local pages');
         assert.equal(paged.elements, sceneMetrics.elements, 'The page manifest includes every scene element');
         assert(paged.entry, 'The loaded element has a visible property value');

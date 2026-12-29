@@ -5,9 +5,7 @@ using System.Runtime.InteropServices.JavaScript;
 using System.Runtime.Versioning;
 using IOScene;
 using IOViewer.Exporters;
-#if LOCAL_MESH_PAGES
 using IOViewer.Model;
-#endif
 #if !FAST_RVT_READER
 using NwcIO;
 using NwcIO.Model;
@@ -96,9 +94,11 @@ internal static partial class Program
 
         string extension = Path.GetExtension(name).ToLowerInvariant();
         bool revit = extension is ".rvt" or ".rfa";
+        // A family opens on the standalone page: it switches the types, and the paged viewer does not.
+        bool family = RevitFamily.Is(name);
         using var stream = new BrowserFileStream(length, ReadRange, cacheSectors: revit && useScratch);
-        using var triangleScratch = revit && useScratch ? OpenReaderScratch(triangles: true) : null;
-        var (scene, diagnostics) = extension switch
+        using var triangleScratch = revit && !family && useScratch ? OpenReaderScratch(triangles: true) : null;
+        var (document, diagnostics) = extension switch
         {
             ".rvt" or ".rfa" => ReadRvt(stream, name, triangleScratch),
 #if !FAST_RVT_READER
@@ -107,7 +107,9 @@ internal static partial class Program
             _ => throw new InvalidDataException("chooseRvtNwc"),
         };
 
-        if (scene.Instances.Count == 0)
+        var scene = document.Scene;
+        // The saved type may show nothing while the page computes the others.
+        if (scene.Instances.Count == 0 && document.FamilyTypes?.Program is null)
             throw new InvalidDataException("view.noGeometry");
 
         ReportDiagnostics(
@@ -116,9 +118,8 @@ internal static partial class Program
         ReportScene(scene.Elements.Count, scene.Instances.Count, scene.Geometries.Count);
 
 #if LOCAL_MESH_PAGES
-        if (usePages && scene.Geometries.All(geometry => geometry.Topology == SceneTopology.Triangles))
+        if (usePages && !family && scene.Geometries.All(geometry => geometry.Topology == SceneTopology.Triangles))
         {
-            var document = new ViewerDocument(scene);
             long triangles;
             using (var cluster = new BufferedStream(new BrowserScratchStream(), 64 * 1024))
                 triangles = ClusterSourceWriter.Export(document, cluster, new HtmlViewerOptions { IncludeProperties = false });
@@ -131,7 +132,7 @@ internal static partial class Program
 #endif
 
         using var html = new MemoryStream();
-        HtmlViewerExporter.Export(scene, html);
+        HtmlViewerExporter.Export(document, html);
         return html.ToArray();
     }
 
@@ -167,7 +168,7 @@ internal static partial class Program
     private static Stream OpenReaderScratch(bool triangles) =>
         new ScratchPageStream(new BrowserScratchStream(triangles), ReaderScratchPageBytes, ReaderScratchPages);
 
-    private static (SceneDocument, IReadOnlyList<SceneDiagnostic>) ReadRvt(Stream stream, string name, Stream? triangleScratch)
+    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadRvt(Stream stream, string name, Stream? triangleScratch)
     {
 #if RVT_PARTITION_SCRATCH
         bool releasePartitions = triangleScratch != null;
@@ -191,6 +192,7 @@ internal static partial class Program
             CreatePartitionScratch = triangleScratch == null ? null : () => OpenReaderScratch(triangles: false),
 #endif
         };
+        if (RevitFamily.Is(name)) RevitFamily.Configure(options);
 #if RVT_PARTITION_SCRATCH
         var result = triangleScratch == null
             ? RvtSceneReader.ReadStream(stream, options)
@@ -198,7 +200,7 @@ internal static partial class Program
 #else
         var result = RvtSceneReader.ReadStream(stream, options);
 #endif
-        return (result.Document, result.Diagnostics);
+        return (RevitFamily.Document(result), result.Diagnostics);
     }
 
     private static void ReportRvtMeshProgress((int Completed, int Total) update)
@@ -209,13 +211,13 @@ internal static partial class Program
     }
 
 #if !FAST_RVT_READER
-    private static (SceneDocument, IReadOnlyList<SceneDiagnostic>) ReadNwc(Stream stream, string name)
+    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadNwc(Stream stream, string name)
     {
         ReportProgress(8, "view.nwcContainer");
         var document = NwcDocument.Open(stream, null, Path.GetFileNameWithoutExtension(name),
             new InlineProgress<NwcProgress>(ReportNwcProgress), default);
         var result = NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = name });
-        return (result.Document, result.Diagnostics);
+        return (new ViewerDocument(result.Document), result.Diagnostics);
     }
 #endif
 

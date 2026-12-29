@@ -12,6 +12,7 @@ using OpenMcdf;
 using IOScene;
 using IOScene.Formats;
 using IOViewer.Exporters;
+using IOViewer.Model;
 using NwcIO.Scene;
 using RvtIO.Scene;
 using RvtIO;
@@ -372,7 +373,7 @@ internal static partial class Runner
         if (tool == "NwcScene")
         {
             var nwc = NwcSceneReader.Read(input);
-            return WriteSceneResults(nwc.Document, nwc.Diagnostics, args, batch);
+            return WriteSceneResults(new ViewerDocument(nwc.Document), nwc.Diagnostics, args, batch);
         }
         var options = new RvtSceneOptions
         {
@@ -393,29 +394,31 @@ internal static partial class Runner
                 ReportProgress("meshes", update.Completed, update.Total)),
 #endif
         };
+        bool family = RevitFamily.Is(input);
+        if (family) RevitFamily.Configure(options);
 #if RVT_PARTITION_SCRATCH
-        if (directScratch)
+        if (directScratch && !family)
         {
             options.ModelKey = Path.GetFileName(input);
             options.CreatePartitionScratch = () => OpenDirectScratch(triangles: false);
             using var source = File.OpenRead(input);
             using var archive = OpenDirectScratch(triangles: true);
             var scene = RvtSceneReader.ReadStream(source, options, archive);
-            string response = WriteSceneResults(scene.Document, scene.Diagnostics, args, batch);
+            string response = WriteSceneResults(RevitFamily.Document(scene), scene.Diagnostics, args, batch);
             ReportTiming("OPFS scene export");
             return response;
         }
 #endif
         var result = RvtSceneReader.Read(input, options);
-        return WriteSceneResults(result.Document, result.Diagnostics, args, batch);
+        return WriteSceneResults(RevitFamily.Document(result), result.Diagnostics, args, batch);
     }
 
-    private static string WriteSceneResults(SceneDocument document, IReadOnlyList<SceneDiagnostic> warnings,
+    private static string WriteSceneResults(ViewerDocument document, IReadOnlyList<SceneDiagnostic> warnings,
         string[] args, bool batch)
     {
         var sceneError = warnings.FirstOrDefault(item => item.Severity == SceneSeverity.Error);
         if (sceneError is not null) throw new InvalidDataException(sceneError.Message);
-        if (document.Instances.Count == 0) throw new InvalidDataException("The model has no geometry to export.");
+        if (document.Scene.Instances.Count == 0) throw new InvalidDataException("The model has no geometry to export.");
         var diagnostics = string.Join("\n", warnings.Take(30).Select(item => item.Message));
         if (!batch)
         {
@@ -434,7 +437,7 @@ internal static partial class Runner
         return JsonSerializer.Serialize(new { exitCode = 0, diagnostics, output = "", outputErrors });
     }
 
-    private static void WriteScene(SceneDocument document, string output)
+    private static void WriteScene(ViewerDocument document, string output)
     {
         // Each file write crosses into JavaScript and may write directly to OPFS.
         const int bufferSize = 64 * 1024;
@@ -442,11 +445,11 @@ internal static partial class Runner
         switch (Path.GetExtension(output))
         {
             case ".glb":
-                GlbSceneWriter.Write(document, stream);
+                GlbSceneWriter.Write(document.Scene, stream);
                 break;
             case ".obj":
                 using (var writer = new StreamWriter(stream, encoding: null, bufferSize: bufferSize))
-                    ObjSceneWriter.Write(document, writer);
+                    ObjSceneWriter.Write(document.Scene, writer);
                 break;
             case ".html":
                 HtmlViewerExporter.Export(document, stream);
