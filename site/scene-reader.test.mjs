@@ -75,6 +75,22 @@ test('files of one name keep their own contents', () => {
   assert.deepEqual(items.map(({ path }) => fs.lookupPath('/input/' + path).node.usedBytes), [3, 5]);
 });
 
+test('case-only sibling names keep exact matches and reject an ambiguous spelling', () => {
+  const fs = memoryFs();
+  const items = [['Wall.nwc', 'one'], ['wall.nwc', 'three'], ['Roof.nwc', 'seven']];
+  mountFiles(fs, items.map(([name, text]) => ({ file: file(text), path: `p/${name}` })), undefined, true);
+  const parent = fs.lookupPath('/input/p').node;
+  const lookup = name => parent.node_ops.lookup(parent, name);
+  for (const [name, text] of items) {
+    const node = lookup(name);
+    const buffer = new Uint8Array(node.usedBytes);
+    node.stream_ops.read({}, buffer, 0, buffer.length, 0);
+    assert.equal(new TextDecoder().decode(buffer), text);
+  }
+  assert.throws(() => lookup('WALL.nwc'), { errno: 44 });
+  assert.equal(lookup('ROOF.nwc').name, 'Roof.nwc');
+});
+
 test('a dropped folder is listed with its paths', async () => {
   const entry = path => ({ isFile: true, fullPath: path, file: resolve => resolve({ name: path.split('/').pop() }) });
   const batches = [[entry('/p/a.nwf')], [{
