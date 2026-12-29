@@ -4,7 +4,7 @@ import test from 'node:test';
 
 globalThis.navigator ??= { language: 'en' };
 globalThis.location ??= { search: '' };
-const { canView, findModels, needsFolder, usesMainReader } = await import('./wwwroot/formats.js');
+const { canView, exportFormats, findModels, needsFolder, usesMainReader, viewerFormats } = await import('./wwwroot/formats.js');
 
 const open = (...paths) => findModels(paths.map(path => ({ path, file: { name: path.split('/').pop() } }))).map(({ path }) => path);
 
@@ -20,6 +20,48 @@ test('Revit models and Navisworks caches keep their own reader', () => {
   assert.deepEqual(['a.RVT', 'a.rfa', 'a.nwc', 'a.nwd', 'a.ifc'].map(usesMainReader), [true, true, true, false, false]);
 });
 
+const ids = (name, tool) => exportFormats(name).filter(format => !tool || format.tool === tool).map(({ id }) => id);
+
+test('every format of the viewer can be exported, and only those', () => {
+  assert.deepEqual(viewerFormats.filter(extension => !ids('model' + extension).length), []);
+  assert.deepEqual(ids('notes.txt'), []);
+});
+
+test('Revit, NWC and NWD keep their own export', () => {
+  for (const name of ['a.rvt', 'a.rfa', 'a.nwc', 'a.nwd']) assert.deepEqual(ids(name, 'SceneReader'), [], name);
+  assert.equal(ids('a.rvt').length, 13);
+  assert.equal(ids('a.rfa').length, 8);
+  assert.equal(ids('a.NWD').length, 20);
+});
+
+test('each format is offered what its engine writes', () => {
+  const scene = ['glb', 'obj', 'scene', 'html'];
+  for (const name of ['a.IFC', 'a.ifczip', 'a.pln', 'a.pla', 'a.bpn']) assert.deepEqual(ids(name), scene, name);
+  assert.deepEqual(ids('a.dwg'), ['dxf', ...scene]);
+  assert.deepEqual(ids('a.db1'), ['ifc', 'full', ...scene]);
+  assert.deepEqual(ids('a.nwf'), ['ifc', 'ifc4', ...scene]);
+  assert.deepEqual(ids('a.nwl'), ids('a.nwf'));
+  const clouds = ['las', 'laz', 'e57', 'ply', 'pcd', 'xyz', 'pts', 'scene', 'html'];
+  for (const name of ['a.rcp', 'a.fls', 'a.csv', 'Cloud.js', 'ept.json', 'tileset.json']) assert.deepEqual(ids(name), clouds, name);
+});
+
+test('a file is not offered in its own format', () => {
+  assert.deepEqual(ids('a.glb'), ['obj', 'scene', 'html']);
+  assert.deepEqual(ids('a.obj'), ['glb', 'scene', 'html']);
+  assert.deepEqual(ids('scene.json'), ['glb', 'obj', 'html']);
+  assert(!ids('a.LAZ').includes('laz') && ids('a.LAZ').includes('las'));
+});
+
+test('the formats have names in every language and their own suffixes', async () => {
+  const { dictionaries } = await import('./wwwroot/translations.js');
+  for (const extension of viewerFormats) {
+    const formats = exportFormats('model' + extension);
+    assert.equal(new Set(formats.map(({ suffix }) => suffix)).size, formats.length, extension);
+    for (const [language, dictionary] of Object.entries(dictionaries))
+      assert.deepEqual(formats.filter(({ titleKey }) => !dictionary[titleKey]), [], `${language} ${extension}`);
+  }
+});
+
 test('files that only point at other files need a folder', () => {
   assert.deepEqual(['a.NWF', 'a.nwl', 'a.rcp', 'Cloud.js', 'tileset.json'].map(needsFolder), [true, true, true, true, true]);
   assert.deepEqual(['a.nwd', 'a.dwg', 'a.db1', 'scene.json'].map(needsFolder), [false, false, false, false]);
@@ -31,6 +73,16 @@ test('a project is opened instead of the files it joins', () => {
   assert.deepEqual(open('p/site.smf', 'p/site.smf.data/Versioning/site_1.smf'), ['p/site.smf']);
   assert.deepEqual(open('p/House.rvt', 'p/scans/site.rcp', 'p/scans/1.rcs'), ['p/scans/site.rcp', 'p/House.rvt']);
   assert.deepEqual(open('p/a.nwc', 'p/b.nwc', 'p/readme.txt'), ['p/a.nwc', 'p/b.nwc']);
+});
+
+test('the file asked for is found in the chosen folder', () => {
+  const items = ['p/a.nwf', 'p/b.nwf', 'p/deep/b.nwf', 't/tileset.json', 't/sub/tileset.json', 'p/part.rcs', 'p/scan.rcp']
+    .map(path => ({ path, file: { name: path.split('/').pop() } }));
+  const paths = wanted => findModels(items, wanted).map(({ path }) => path);
+  assert.deepEqual(paths('b.nwf'), ['p/b.nwf', 'p/deep/b.nwf']);
+  assert.deepEqual(paths('tileset.json'), ['t/tileset.json']);
+  assert.deepEqual(paths('part.rcs'), ['p/part.rcs']);
+  assert.deepEqual(paths('c.nwf'), []);
 });
 
 test('a tileset leads to its root and a FARO scan to its folder', () => {

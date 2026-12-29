@@ -319,12 +319,7 @@ function selectModel({ file, path }, files) {
 function selectViewerFiles(files, wanted) {
   if (opening || isModelSelectionLocked()) return;
   droppedFolder = undefined;
-  let models = findModels(files);
-  if (wanted) {
-    const isWanted = ({ file }) => file.name === wanted;
-    // A tileset can lie in many subfolders under one name, and only its root is a model.
-    models = models.some(isWanted) ? models.filter(isWanted) : files.filter(isWanted);
-  }
+  const models = findModels(files, wanted);
   if (!models.length) {
     showStatus(wanted ? message('folderWithout', { name: wanted }) : message('folderEmpty'), true);
     if (wanted) offerFolder(wanted);
