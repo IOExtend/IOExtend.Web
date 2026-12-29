@@ -5,6 +5,7 @@ import { relaxedGcElementLimit, relaxedGcParams } from './relaxed-gc.js';
 import { readerGc, strictReaderGc } from './native-aot-gc.js';
 import { createInputReader } from './input-reader.js';
 import { createReadAhead } from './read-ahead.js';
+import { writeBehind } from './scratch-writer.js';
 import { bufferScratchFile, cacheSceneScratch, memoryScratchFile } from './reader-scratch.js';
 import { indexProperties } from './element-properties.js';
 import { viewerTheme } from './viewer-theme.js';
@@ -108,7 +109,9 @@ self.onmessage = async ({ data }) => {
         propertyScratch = bufferScratchFile(await properties.createSyncAccessHandle(), budget);
         for (const name of ['partitions', 'triangles']) {
           const handle = await scratchDirectory.getFileHandle(name, { create: true });
-          const fileHandle = await handle.createSyncAccessHandle();
+          // A large model writes more than its buffers hold, in slots of 256 KB here.
+          const behind = isRvt && largeHeap && crossOriginIsolated && !threaded && file.size > readAheadFileBytes;
+          const fileHandle = behind ? await writeBehind(handle, name === 'partitions' ? 512 : 256) : await handle.createSyncAccessHandle();
           const backing = revit && largeHeap && name === 'triangles' ? cacheSceneScratch(fileHandle) : fileHandle;
           scratch.push(bufferScratchFile(backing, budget));
         }

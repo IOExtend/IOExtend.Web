@@ -17,7 +17,7 @@ const root = resolve(destination);
 const template = await readFile(new URL('./wwwroot/index.html', import.meta.url), 'utf8');
 const entries = [
   'site.css', 'operations.css', 'site.js', 'operations.js', 'i18n.js', 'locale.js', 'translations.js',
-  'formats.js', 'reader.js', 'reader-host.js', 'reader-profile.js', 'input-reader.js', 'read-ahead.js', 'read-ahead-worker.js', 'reader-scratch.js', 'element-properties.js', 'relaxed-gc.js', 'native-aot-gc.js', 'viewer-theme.js',
+  'formats.js', 'reader.js', 'reader-host.js', 'reader-profile.js', 'input-reader.js', 'read-ahead.js', 'read-ahead-worker.js', 'scratch-writer.js', 'scratch-writer-worker.js', 'reader-scratch.js', 'element-properties.js', 'relaxed-gc.js', 'native-aot-gc.js', 'viewer-theme.js',
   'partition-inflate.js', 'partition-inflate-worker.js',
   'export-worker.js', 'downgrade-worker.js', 'operation-worker.js', 'operation-result-storage.js', 'scratch-directory.js',
   'revit-versions.js', ...downgradeProfiles.map(year => `profiles/${year}.rvt`),
@@ -177,6 +177,7 @@ async function readReaderModules(ui) {
   if (parallelProfile.test(await readFile(join(ui, 'reader-profile.js'), 'utf8'))) dependencies.push('reader-decoders.js');
   if (reader.includes("from './input-reader.js'")) dependencies.push('input-reader.js');
   if (reader.includes("from './read-ahead.js'")) dependencies.push('read-ahead.js', 'read-ahead-worker.js');
+  if (reader.includes("from './scratch-writer.js'")) dependencies.push('scratch-writer.js', 'scratch-writer-worker.js');
   if (reader.includes("from './reader-scratch.js'")) dependencies.push('reader-scratch.js');
   if (reader.includes("from './element-properties.js'")) dependencies.push('element-properties.js');
   if (reader.includes("from './relaxed-gc.js'")) dependencies.push('relaxed-gc.js');

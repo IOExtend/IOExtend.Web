@@ -177,9 +177,10 @@ internal static partial class Program
     // The reader appends to its scratch, extends reserved slots of many records in turn and reads back at random, and
     // every call to the scratch stream crosses into JS. A 64 KiB BufferedStream reads its whole buffer for each small
     // read it misses and writes out what it holds whenever the reader moves elsewhere; a few cached pages keep both
-    // the calls and the bytes moved far lower (see ScratchPageStream).
-    private const int ReaderScratchPageBytes = 64 * 1024;
-    private const int ReaderScratchPages = 64;
+    // the calls and the bytes moved far lower (see ScratchPageStream). Most requests are smaller than 1 KB and far from
+    // each other, so pages of 64 KB move twice the bytes that pages of 16 KB do.
+    private const int ReaderScratchPageBytes = 16 * 1024;
+    private const int ReaderScratchPages = 256;
 
     private static Stream OpenReaderScratch(bool triangles) =>
         new ScratchPageStream(new BrowserScratchStream(triangles), ReaderScratchPageBytes, ReaderScratchPages);
