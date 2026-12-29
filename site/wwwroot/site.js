@@ -1,6 +1,6 @@
 import { formatNumber, lang, localize, message, setupLanguage, t } from './i18n.js';
 import { droppedFiles } from './dropped-files.js';
-import { canView, findModels, isRevit, needsFolder, usesMainReader, viewerFormats } from './formats.js';
+import { canView, extensionOf, findModels, isRevit, needsFolder, usesMainReader, viewerFormats } from './formats.js';
 import { isModelSelectionLocked, selectModelFile, sourceGeometryWorkers } from './operations.js';
 import * as readerProfile from './reader-profile.js';
 import { cleanAbandonedScratch, createScratch, disposeScratch } from './scratch-directory.js';
@@ -349,7 +349,7 @@ async function openFile({ file, source }) {
     readerPath = fallbackReader;
   }
   // Files dropped or chosen one by one can still miss the ones beside them.
-  const wholeFolder = source?.path.includes('/');
+  const canRetryWithFolder = !source?.path.includes('/') || extensionOf(file.name) === '.nwl';
   const open = { file, started, controller: new AbortController() };
   opening = open;
   showStatus(message('loadKernel'));
@@ -453,7 +453,7 @@ async function openFile({ file, source }) {
     modelName.textContent = modelName.title = file.name;
     performance.measure('ioextend:first-frame', { start: started });
 
-    if (result.missingFiles && !wholeFolder) {
+    if (result.missingFiles && canRetryWithFolder) {
       showStatus(message('view.missingFiles'));
       offerFolder(file.name);
     } else if (result.errors) showStatus(message('view.readErrors'), true);
@@ -462,7 +462,7 @@ async function openFile({ file, source }) {
   } catch (error) {
     if (!open.controller.signal.aborted) {
       showStatus(() => t('view.failed', { detail: localize(error.localized ?? error.message) }), true);
-      if (error.missingFiles && !wholeFolder) offerFolder(file.name);
+      if (error.missingFiles && canRetryWithFolder) offerFolder(file.name);
     }
   } finally {
     dismissEarlyGeometry(open);

@@ -20,6 +20,7 @@ self.onmessage = async ({ data: { files, path } }) => {
   let result;
   try {
     const { getAssemblyExports, getConfig, Module: { FS: fs }, setModuleImports } = await dotnet.create();
+    const extension = extensionOf(path);
     const size = files.find(item => item.path === path)?.file.size;
     let total = 0;
     let nextReport = 0;
@@ -30,7 +31,7 @@ self.onmessage = async ({ data: { files, path } }) => {
       // The other files of a folder are not known in advance, so the share is counted for a single file only.
       const percent = files.length === 1 ? Math.min(90, 5 + Math.floor(85 * total / size)) : 5;
       self.postMessage({ progress: { percent, key: 'view.checkBytes', completed: total / (1024 * 1024) } });
-    }, ['.nwf', '.nwl', '.dwg'].includes(extensionOf(path)));
+    }, ['.nwf', '.dwg'].includes(extension));
     setModuleImports('scene', {
       reportScene(elements, instances, geometries, warnings, errors, missingFiles) {
         scene = { warnings, errors, missingFiles };
@@ -40,7 +41,7 @@ self.onmessage = async ({ data: { files, path } }) => {
     });
     const { Program } = await getAssemblyExports(getConfig().mainAssemblyName);
     self.postMessage({ progress: { percent: 5, key: 'view.check' } });
-    Program.Open(`${root}/${path}`, output);
+    Program.Open(`${root}/${path}`, output, extension === '.nwl' ? files.map(item => `${root}/${item.path}`) : []);
     const { node } = fs.lookupPath(output);
     result = { ...scene, html: viewerPage(node.contents.subarray(0, node.usedBytes)) };
   } catch (error) {
@@ -48,7 +49,7 @@ self.onmessage = async ({ data: { files, path } }) => {
     const key = outOfMemory || memoryError.test(detail ?? '') ? 'view.memory'
       : scene.missingFiles && detail === 'view.noGeometry' ? 'view.missingFiles'
       : localizedErrors.has(detail) ? detail : !detail && 'processFailed';
-    result = { ...(key ? { localized: { key } } : { error: detail }), missingFiles: scene.missingFiles };
+    result = { ...(key ? { localized: { key } } : { error: detail }), missingFiles: scene.missingFiles || key === 'view.missingFiles' };
   } finally {
     console.error = logError;
   }
