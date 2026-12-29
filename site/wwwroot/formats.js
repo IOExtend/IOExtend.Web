@@ -60,3 +60,54 @@ export function exportFormats(name) {
 export function isRevit(name) {
   return ['.rvt', '.rfa'].includes(extensionOf(name));
 }
+
+// The start screen in index.html lists the same formats.
+export const viewerFormats = [
+  '.rvt', '.rfa', '.nwc', '.nwd', '.nwf', '.ifc', '.ifczip', '.dwg', '.db1', '.pln', '.pla',
+  '.rcp', '.rcs', '.e57', '.las', '.laz', '.pcd', '.ply', '.pts', '.ptx', '.ptg', '.xyz', '.csv', '.lgs', '.lgsx',
+  '.fls', '.srf', '.smf', '.c3db', '.sbf', '.pnts', '.bin', '.glb', '.obj', '.json',
+];
+// These files only point at the data beside them.
+const folderFormats = new Set(['.nwf', '.rcp', '.srf', '.smf', '.c3db', '.sbf']);
+const datasetFiles = new Set(['cloud.js', 'metadata.json', 'ept.json', 'tileset.json']);
+// These models stand on their own beside a project that joins other files.
+const standaloneFormats = new Set(['.rvt', '.rfa', '.ifc', '.ifczip', '.dwg', '.pln', '.pla']);
+// Project folders hold such files for other purposes too.
+const commonFormats = new Set(['.json', '.csv', '.bin']);
+
+const nameOf = path => path.slice(path.lastIndexOf('/') + 1);
+const folderOf = path => path.slice(0, path.lastIndexOf('/') + 1);
+
+export const canView = name => viewerFormats.includes(extensionOf(name)) || datasetFiles.has(name.toLowerCase());
+export const needsFolder = name => folderFormats.has(extensionOf(name)) || datasetFiles.has(name.toLowerCase());
+export const usesMainReader = name => isRevit(name) || extensionOf(name) === '.nwc';
+
+/** Finds what to open among `{ file, path }` items: the projects that join other files and the models beside them, or else every model. */
+export function findModels(items) {
+  const paths = new Set(items.map(({ path }) => path.toLowerCase()));
+  // Tekla keeps a profile library beside every model.
+  const isTekla = path => extensionOf(path) === '.db1' && nameOf(path).toLowerCase() !== 'xslib.db1';
+  const datasets = items.filter(({ path }) => {
+    const name = nameOf(path).toLowerCase();
+    return isTekla(path) || datasetFiles.has(name) && (name !== 'metadata.json' || paths.has(folderOf(path).toLowerCase() + 'octree.bin'));
+  });
+  // A tileset refers to further tilesets in its subfolders, and a Tekla folder can hold other models.
+  const roots = datasets.filter(({ path }) => !datasets.some(other =>
+    other.path !== path && folderOf(path) !== folderOf(other.path) && path.startsWith(folderOf(other.path))));
+  // A FARO scan is a folder, so its own path is opened.
+  const scans = items.map(({ path }) => path.match(/^(.+)\/Scans\/1\/Params$/i)?.[1]).filter(Boolean)
+    .map(path => ({ file: new File([], nameOf(path)), path }));
+  // PinPoint keeps earlier versions of a project in its data folder.
+  const joined = items.filter(({ path }) => folderFormats.has(extensionOf(path)) && !/\.s[mr]f\.data\//i.test(path));
+  const projects = [...joined, ...roots, ...scans];
+  if (projects.length) {
+    // The drawings and IFC files in a Tekla folder are its reference models.
+    const tekla = roots.filter(({ path }) => isTekla(path)).map(({ path }) => folderOf(path));
+    return [...projects, ...items.filter(({ path }) =>
+      standaloneFormats.has(extensionOf(path)) && !tekla.some(folder => path.startsWith(folder)))];
+  }
+
+  const models = items.filter(({ path }) => canView(nameOf(path)));
+  const own = models.filter(({ path }) => !commonFormats.has(extensionOf(path)));
+  return own.length ? own : models;
+}

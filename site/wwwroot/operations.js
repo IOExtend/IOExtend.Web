@@ -296,20 +296,23 @@ function route() {
   renderProgress();
 }
 
-export function selectModelFile(file) {
+export function selectModelFile(file, source) {
   if (task) return;
-  modelFile = file;
-  targetProfile.value = '';
-  allowDowngradeOmissions.checked = false;
-  for (const state of Object.values(states)) {
-    state.probe?.abort();
-    state.probe = state.version = state.versionError = state.target = undefined;
-    state.selected.clear();
-    clearResults(state);
-    showStatus(state, '');
+  // The other tabs keep their file when the viewer opens a format that they do not read.
+  if (accepts('export', file)) {
+    modelFile = file;
+    targetProfile.value = '';
+    allowDowngradeOmissions.checked = false;
+    for (const state of Object.values(states)) {
+      state.probe?.abort();
+      state.probe = state.version = state.versionError = state.target = undefined;
+      state.selected.clear();
+      clearResults(state);
+      showStatus(state, '');
+    }
+    route();
   }
-  route();
-  document.dispatchEvent(new CustomEvent('model-file-selected', { detail: file }));
+  document.dispatchEvent(new CustomEvent('model-file-selected', { detail: { file, source } }));
 }
 
 function selectFile(file) {

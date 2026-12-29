@@ -14,7 +14,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$project = Join-Path $PSScriptRoot 'IOExtend.Operations.csproj'
+$operations = Join-Path $PSScriptRoot 'IOExtend.Operations.csproj'
 $siteRoot = (Resolve-Path -LiteralPath $Site).Path
 if (!(Test-Path -LiteralPath (Join-Path $siteRoot 'index.html'))) {
     throw 'Site must point to the published wwwroot containing index.html.'
@@ -37,7 +37,7 @@ if ($DowngradeInflateZlibHeaders) {
     }
 }
 
-function Publish-Tool([string] $name, [string[]] $properties) {
+function Publish-Tool([string] $name, [string] $project, [string[]] $properties) {
     $folder = Join-Path $Build $name
     $output = Join-Path $folder 'publish'
     dotnet publish $project -c Release -m:1 -nodeReuse:false --artifacts-path (Join-Path $folder 'artifacts') -o $output @properties
@@ -47,7 +47,8 @@ function Publish-Tool([string] $name, [string[]] $properties) {
     Copy-Item -Path (Join-Path $output 'wwwroot/*') -Destination $destination -Recurse -Force
 }
 
-Publish-Tool 'model-export' @(
+Publish-Tool 'scene-reader' (Join-Path $PSScriptRoot '../scene-reader/IOExtend.SceneReader.csproj') @()
+Publish-Tool 'model-export' $operations @(
     "-p:RvtIOProgressSource=$((Resolve-Path -LiteralPath $RvtIOProgressSource).Path)"
     "-p:NwcIOSource=$((Resolve-Path -LiteralPath $NwcIOSource).Path)"
     "-p:CustomAfterMicrosoftCommonTargets=$(Join-Path $PSScriptRoot 'compat/BrowserRvt.targets')"
@@ -55,7 +56,7 @@ Publish-Tool 'model-export' @(
     "-p:RvtIOPartitionScratch=$($RvtIOPartitionScratch.ToString().ToLowerInvariant())"
     if ($IOViewerSource) { "-p:IOViewerSource=$((Resolve-Path -LiteralPath $IOViewerSource).Path)" }
 )
-Publish-Tool 'revit-downgrade' @(
+Publish-Tool 'revit-downgrade' $operations @(
     "-p:DowngradeSource=$((Resolve-Path -LiteralPath $DowngradeSource).Path)"
     "-p:IOExtendLargeOperationHeap=$($LargeHeap.IsPresent.ToString().ToLowerInvariant())"
     if ($ParallelDowngradeGzipWasm) { '-p:IOExtendParallelDowngradeGzip=true' }
