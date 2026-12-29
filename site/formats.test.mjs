@@ -39,6 +39,11 @@ test('a tileset leads to its root and a FARO scan to its folder', () => {
   assert.deepEqual(open('p/Scan_001.fls/Main', 'p/Scan_001.fls/Scans/1/Params'), ['p/Scan_001.fls']);
 });
 
+test('a tileset does not hide independent models in its folder or a sibling folder', () => {
+  assert.deepEqual(open('p/tiles/tileset.json', 'p/tiles/tile.pnts', 'p/tiles/mesh.obj', 'p/other/model.obj', 'p/other/scan.pnts'),
+    ['p/tiles/tileset.json', 'p/tiles/mesh.obj', 'p/other/model.obj', 'p/other/scan.pnts']);
+});
+
 test('files of other programs do not hide the model', () => {
   assert.deepEqual(open('m/House.db1', 'm/xslib.db1', 'm/ref/crane.dwg', 'm/old/House.db1'), ['m/House.db1']);
   assert.deepEqual(open('m/house.ifc', 'm/metadata.json', 'm/parts.csv'), ['m/house.ifc']);
