@@ -48,11 +48,12 @@ internal static partial class Program
         Path.GetExtension(path).ToLowerInvariant() switch
         {
             ".nwd" => ReadNwd(path),
-            ".nwf" => ReadNwf(path),
+            ".nwf" => ReadAssembly(NwcAssembly.OpenNwf(path, new NwcReaderOptions { KeepStreamCatalog = false })),
+            ".nwl" => ReadNwl(path),
             ".ifc" or ".ifczip" => ReadIfc(path),
             ".dwg" => ReadDwg(path, options),
             ".db1" => ReadTekla(path),
-            ".pln" or ".pla" => ReadArchicad(path),
+            ".pln" or ".pla" or ".bpn" => ReadArchicad(path),
             ".glb" => (GlbViewerImporter.Load(path), []),
             ".obj" => (ObjViewerImporter.Load(path), []),
             // The folder tells the engine the format. From the manifest it would parse the first 8 KB, and the exception
@@ -70,9 +71,20 @@ internal static partial class Program
         return (new ViewerDocument(result.Document), [.. document.Diagnostics.Select(ToScene), .. result.Diagnostics]);
     }
 
-    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadNwf(string path)
+    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadNwl(string path)
     {
-        var assembly = NwcAssembly.OpenNwf(path, new NwcReaderOptions { KeepStreamCatalog = false });
+        // A list is read only at the paths it states, and those are often of the computer it was saved on.
+        var folder = Path.GetDirectoryName(path)!;
+        var models = File.ReadLines(path).Select(line => line.Trim().Replace('\\', '/')).Where(line => line.Length > 0)
+            .Select(line => Path.Combine(folder, line))
+            .Select(model => File.Exists(model) ? model : Path.Combine(folder, Path.GetFileName(model)));
+        var list = Path.Combine(Path.GetTempPath(), Path.GetFileName(path));
+        File.WriteAllLines(list, models);
+        return ReadAssembly(NwcAssembly.OpenNwl(list, new NwcReaderOptions { KeepStreamCatalog = false }));
+    }
+
+    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadAssembly(NwcAssembly assembly)
+    {
         var result = NwcSceneReader.Read(assembly);
         return (new ViewerDocument(result.Document),
             [.. assembly.Models.SelectMany(model => model.Diagnostics).Concat(assembly.Diagnostics).Select(ToScene), .. result.Diagnostics]);

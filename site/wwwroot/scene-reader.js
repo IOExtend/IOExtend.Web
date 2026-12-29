@@ -30,7 +30,7 @@ self.onmessage = async ({ data: { files, path } }) => {
       // The other files of a folder are not known in advance, so the share is counted for a single file only.
       const percent = files.length === 1 ? Math.min(90, 5 + Math.floor(85 * total / size)) : 5;
       self.postMessage({ progress: { percent, key: 'view.checkBytes', completed: total / (1024 * 1024) } });
-    }, ['.nwf', '.dwg'].includes(extensionOf(path)));
+    }, ['.nwf', '.nwl', '.dwg'].includes(extensionOf(path)));
     setModuleImports('scene', {
       reportScene(elements, instances, geometries, warnings, errors, missingFiles) {
         scene = { warnings, errors, missingFiles };

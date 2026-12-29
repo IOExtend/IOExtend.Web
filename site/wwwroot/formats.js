@@ -63,17 +63,17 @@ export function isRevit(name) {
 
 // The start screen in index.html lists the same formats.
 export const viewerFormats = [
-  '.rvt', '.rfa', '.nwc', '.nwd', '.nwf', '.ifc', '.ifczip', '.dwg', '.db1', '.pln', '.pla',
-  '.rcp', '.rcs', '.e57', '.las', '.laz', '.pcd', '.ply', '.pts', '.ptx', '.ptg', '.xyz', '.csv', '.lgs', '.lgsx',
+  '.rvt', '.rfa', '.nwc', '.nwd', '.nwf', '.nwl', '.ifc', '.ifczip', '.dwg', '.db1', '.pln', '.pla', '.bpn',
+  '.rcp', '.rcs', '.e57', '.las', '.laz', '.pcd', '.ply', '.pts', '.ptx', '.ptg', '.xyz', '.asc', '.csv', '.lgs', '.lgsx',
   '.fls', '.srf', '.smf', '.c3db', '.sbf', '.pnts', '.bin', '.glb', '.obj', '.json',
 ];
 // These files only point at the data beside them.
-const folderFormats = new Set(['.nwf', '.rcp', '.srf', '.smf', '.c3db', '.sbf']);
+const folderFormats = new Set(['.nwf', '.nwl', '.rcp', '.srf', '.smf', '.c3db', '.sbf']);
 const datasetFiles = new Set(['cloud.js', 'metadata.json', 'ept.json', 'tileset.json']);
 // These models stand on their own beside a project that joins other files.
 const standaloneFormats = new Set(['.rvt', '.rfa', '.ifc', '.ifczip', '.dwg', '.pln', '.pla']);
-// Project folders hold such files for other purposes too.
-const commonFormats = new Set(['.json', '.csv', '.bin']);
+// Project folders hold such files for other purposes too, and Archicad keeps its backup beside the project.
+const commonFormats = new Set(['.json', '.csv', '.asc', '.bin', '.bpn']);
 
 const nameOf = path => path.slice(path.lastIndexOf('/') + 1);
 const folderOf = path => path.slice(0, path.lastIndexOf('/') + 1);
