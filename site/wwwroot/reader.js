@@ -251,10 +251,6 @@ self.onmessage = async ({ data }) => {
         self.postMessage({ warnings, errors, triangles, cluster }, cluster?.blocks ?? []);
       },
       reportHtml(bytes) { html = viewerPage(bytes); },
-      reportEarlyHtml(bytes) {
-        try { self.postMessage({ earlyHtml: viewerPage(bytes) }); }
-        catch (error) { console.debug('IOExtend preliminary viewer:', error.message); }
-      },
       reportFailure(detail, parallelFailure) {
         // An error of an imported function comes back from C# with its type name in front.
         failure = Object.assign(new Error(detail.replace(/^Error: /, '')), { parallelFailure });
@@ -307,9 +303,8 @@ self.onmessage = async ({ data }) => {
         Program.EnableBrowserPartitionInflate();
       else partitionInflater.close();
     }
-    const openPaged = data.earlyPreview && Program.OpenPagedModelWithPreview || Program.OpenPagedModel;
-    const bytes = scratch.length === 2 && typeof openPaged === 'function'
-      ? await openPaged(file.name, file.size)
+    const bytes = scratch.length === 2 && typeof Program.OpenPagedModel === 'function'
+      ? await Program.OpenPagedModel(file.name, file.size)
       : await Program.OpenModel(file.name, file.size, scratch.length === 2);
     if (failure) throw failure;
     if (bytes?.length) html = viewerPage(bytes);

@@ -122,11 +122,8 @@ Service Worker. При первом посещении он перезагруж
 
 Переменная `IOEXTEND_REQUIRE_THREADS=1` включает проверку изоляции и общей памяти WebAssembly в `smoke.cjs`. Команда `node reader-recovery-smoke.cjs <isolated-url> <rvt> [unisolated-url]` проверяет восстановление после сбоя WebAssembly, зависание при запуске обоих воркеров, продолжение чтения после истечения минуты, отказ резервного воркера, отмену и прямую загрузку без изоляции.
 
-Для сборки постраничного просмотрщика с ранним кадром передайте `-p:IOExtendEarlyGeometry=true`
-вместе с `-p:IOViewerSource=/path/to/IOViewer`. Нужна ревизия RvtIO с поддержкой ранней геометрии
-и включённым хранилищем разделов. При открытии RVT по обычному URL просмотрщик показывает доступную
-часть геометрии и продолжает строить полную сцену.
-Параметр `?early-rvt=0` отключает ранний кадр для контрольного замера.
+Модель появляется на экране один раз: когда всё, что видно с начального ракурса, загружено с окончательной
+детализацией.
 
 При постраничном просмотре полная модель появляется до записи свойств элементов. Читатель дописывает их в отдельный
 временный файл, а панель свойств выбранного элемента дожидается его. Замер `ioextend:properties` идёт от начала
@@ -143,8 +140,8 @@ Service Worker. При первом посещении он перезагруж
 исходники и тот же интерфейс JavaScript. Соберите его и передайте папку с результатом сборке сайта:
 
 ```powershell
-dotnet publish native-aot/IOExtend.Reader.csproj -c Release -o ../artifacts/reader -p:IOExtendEarlyGeometry=true -p:RvtIOProgressSource=/path/to/RvtIO -p:IOViewerSource=/path/to/IOViewer
-dotnet publish IOExtend.Web.csproj -c Release -o publish-web-aot -p:IOExtendAot=false -p:IOExtendEarlyGeometry=true "-p:IOExtendNativeReader=$(Resolve-Path ../artifacts/reader)" -p:RvtIOProgressSource=/path/to/RvtIO -p:IOViewerSource=/path/to/IOViewer
+dotnet publish native-aot/IOExtend.Reader.csproj -c Release -o ../artifacts/reader -p:RvtIOProgressSource=/path/to/RvtIO -p:IOViewerSource=/path/to/IOViewer
+dotnet publish IOExtend.Web.csproj -c Release -o publish-web-aot -p:IOExtendAot=false "-p:IOExtendNativeReader=$(Resolve-Path ../artifacts/reader)" -p:RvtIOProgressSource=/path/to/RvtIO -p:IOViewerSource=/path/to/IOViewer
 ```
 
 Пакеты `Microsoft.DotNet.ILCompiler.LLVM` публикуются в экспериментальном источнике NuGet

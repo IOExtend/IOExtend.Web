@@ -18,7 +18,6 @@
     <RvtIOProgressSource Condition="'$(RvtIOProgressSource)' == ''">../RvtIO</RvtIOProgressSource>
     <DefineConstants Condition="'$(RvtIOPartitionScratch)' != 'false'">$(DefineConstants);RVT_PARTITION_SCRATCH</DefineConstants>
     <DefineConstants Condition="'$(_BuildPagedViewer)' == 'true'">$(DefineConstants);LOCAL_MESH_PAGES</DefineConstants>
-    <DefineConstants Condition="'$(IOExtendEarlyGeometry)' == 'true'">$(DefineConstants);EARLY_RVT_GEOMETRY</DefineConstants>
     <DefaultItemExcludes>$(DefaultItemExcludes);operations/**;tests/**;native-aot/**;wwwroot/paged-viewer.html;wwwroot/paged-storage.js</DefaultItemExcludes>
     <DefaultItemExcludes Condition="'$(IOExtendThreaded)' != 'true'">$(DefaultItemExcludes);wwwroot/thread-isolation.js</DefaultItemExcludes>
   </PropertyGroup>
@@ -97,11 +96,9 @@
       <_UseThreads Condition="'$(WasmEnableThreads)' == 'true'">true</_UseThreads>
       <_NativeAot>false</_NativeAot>
       <_NativeAot Condition="'$(IOExtendNativeReader)' != ''">true</_NativeAot>
-      <_EarlyGeometry>false</_EarlyGeometry>
-      <_EarlyGeometry Condition="'$(IOExtendEarlyGeometry)' == 'true' and '$(_BuildPagedViewer)' == 'true' and '$(RvtIOPartitionScratch)' != 'false'">true</_EarlyGeometry>
     </PropertyGroup>
     <MakeDir Directories="$(IntermediateOutputPath)" />
-    <WriteLinesToFile File="$(_ReaderProfile)" Lines="export const pooledGc = $(_UsePooledGc);export const threaded = $(_UseThreads);export const rvtGcParams = '$(_RvtGcParams)';export const earlyGeometry = $(_EarlyGeometry);export const nativeAot = $(_NativeAot);$(_DecoderExport)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="$(_ReaderProfile)" Lines="export const pooledGc = $(_UsePooledGc);export const threaded = $(_UseThreads);export const rvtGcParams = '$(_RvtGcParams)';export const nativeAot = $(_NativeAot);$(_DecoderExport)" Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
       <Content Include="$(_ReaderProfile)" Link="wwwroot/reader-profile.js"
                CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

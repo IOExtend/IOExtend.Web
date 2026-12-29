@@ -196,7 +196,7 @@ async function drop(target, files) {
         await page.waitForFunction(() => !document.querySelector('#status').textContent.includes('загружаем свойства элементов'));
         assert(updates.some(update => /Открываем просмотр · .* страниц/.test(update.status)), 'Revit reports the number of pages');
         assert.deepEqual(await page.evaluate(() => window.stagedViewers), [
-          { visibility: 'visible', position: 'fixed', opacity: '0', inert: true }
+          { visibility: 'visible', position: 'fixed', opacity: '0.001', inert: true }
         ], 'The sandboxed renderer can draw while the model is opening');
         assert.equal(await page.locator('#viewer').evaluate(node => node.inert), false,
           'The viewer accepts interactions after the first frame');

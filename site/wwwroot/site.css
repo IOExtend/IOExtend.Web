@@ -259,8 +259,10 @@ button:disabled { cursor: default; opacity: .5; }
 #open-elapsed { color: var(--muted); }
 
 .viewer-frame { display: block; flex: 1; width: 100%; min-height: 65vh; border: 0; }
-/* The sandboxed viewer needs a frame inside the viewport to draw its first WebGL frame. */
-.viewer-loading { position: fixed; inset: 0; opacity: 0; }
+/* The sandboxed viewer needs a frame inside the viewport to draw its first WebGL frame. It loads the detail for this
+   height, so the frame is not lower than the one that is shown later. Browsers give a frame with no opacity at all
+   only a few animation frames per second, and the detail loads frame by frame. */
+.viewer-loading { position: fixed; inset: 0; height: 100%; opacity: .001; }
 
 @media (max-width: 1050px) {
   .drop-content h1 { font-size: 3.1rem; }

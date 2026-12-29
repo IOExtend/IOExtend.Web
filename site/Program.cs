@@ -56,22 +56,16 @@ internal static partial class Program
     [JSExport]
     internal static byte[] OpenPagedModel(string name, [JSMarshalAs<JSType.Number>] long length) =>
         OpenModelCore(name, length, useScratch: true, usePages: true);
-
-#if EARLY_RVT_GEOMETRY && RVT_PARTITION_SCRATCH && !FAST_RVT_READER
-    [JSExport]
-    internal static byte[] OpenPagedModelWithPreview(string name, [JSMarshalAs<JSType.Number>] long length) =>
-        OpenModelCore(name, length, useScratch: true, usePages: true, earlyPreview: true);
-#endif
 #endif
 #endif
 
 #if NATIVE_AOT_READER
-    private static byte[] OpenModelCore(string name, long length, bool useScratch, bool usePages, bool earlyPreview = false)
+    private static byte[] OpenModelCore(string name, long length, bool useScratch, bool usePages)
     {
         try
         {
             KeepLowMemory();
-            return ReadModel(name, length, useScratch, usePages, earlyPreview);
+            return ReadModel(name, length, useScratch, usePages);
         }
         catch (Exception error)
         {
@@ -92,9 +86,9 @@ internal static partial class Program
         for (int i = 0; i < blocks.Length; i += 2) NativeMemory.Free((void*)blocks[i]);
     }
 
-    private static byte[] ReadModel(string name, long length, bool useScratch, bool usePages, bool earlyPreview)
+    private static byte[] ReadModel(string name, long length, bool useScratch, bool usePages)
 #else
-    private static byte[] OpenModelCore(string name, long length, bool useScratch, bool usePages, bool earlyPreview = false)
+    private static byte[] OpenModelCore(string name, long length, bool useScratch, bool usePages)
 #endif
     {
         if (length <= 0)
@@ -106,7 +100,7 @@ internal static partial class Program
         using var triangleScratch = revit && useScratch ? OpenReaderScratch(triangles: true) : null;
         var (scene, diagnostics) = extension switch
         {
-            ".rvt" or ".rfa" => ReadRvt(stream, name, triangleScratch, earlyPreview),
+            ".rvt" or ".rfa" => ReadRvt(stream, name, triangleScratch),
 #if !FAST_RVT_READER
             ".nwc" => ReadNwc(stream, name),
 #endif
@@ -162,18 +156,6 @@ internal static partial class Program
     private static partial void ReportCluster([JSMarshalAs<JSType.Number>] long triangles);
 #endif
 
-#if EARLY_RVT_GEOMETRY && RVT_PARTITION_SCRATCH && !FAST_RVT_READER && LOCAL_MESH_PAGES
-    [JSImport("reportEarlyHtml", "viewer")]
-    private static partial void ReportEarlyHtml(byte[] html);
-
-    private static void PreviewGeometry(SceneDocument scene)
-    {
-        using var buffer = new MemoryStream();
-        HtmlViewerExporter.Export(scene, buffer);
-        ReportEarlyHtml(buffer.ToArray());
-    }
-#endif
-
     // The reader appends to its scratch, extends reserved slots of many records in turn and reads back at random, and
     // every call to the scratch stream crosses into JS. A 64 KiB BufferedStream reads its whole buffer for each small
     // read it misses and writes out what it holds whenever the reader moves elsewhere; a few cached pages keep both
@@ -185,8 +167,7 @@ internal static partial class Program
     private static Stream OpenReaderScratch(bool triangles) =>
         new ScratchPageStream(new BrowserScratchStream(triangles), ReaderScratchPageBytes, ReaderScratchPages);
 
-    private static (SceneDocument, IReadOnlyList<SceneDiagnostic>) ReadRvt(Stream stream, string name, Stream? triangleScratch,
-        bool earlyPreview)
+    private static (SceneDocument, IReadOnlyList<SceneDiagnostic>) ReadRvt(Stream stream, string name, Stream? triangleScratch)
     {
 #if RVT_PARTITION_SCRATCH
         bool releasePartitions = triangleScratch != null;
@@ -195,9 +176,6 @@ internal static partial class Program
         {
             ModelKey = name,
             ReadProgress = new InlineProgress<RvtReadProgress>(ReportRvtProgress),
-#if EARLY_RVT_GEOMETRY && RVT_PARTITION_SCRATCH && !FAST_RVT_READER && LOCAL_MESH_PAGES
-            EarlyGeometryPreview = earlyPreview ? PreviewGeometry : null,
-#endif
 #if RVT_PARTITION_SCRATCH
             ReadSourceSceneGeometry = true,
             MeshProgress = new InlineProgress<(int Completed, int Total)>(update =>

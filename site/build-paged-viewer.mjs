@@ -15,7 +15,10 @@ const [{ outputFiles }, { outputFiles: storage }, css] = await Promise.all([
       resolveDir: viewer,
       sourcefile: 'paged-frame.js',
     },
-    alias: { '#element-properties': fileURLToPath(output('element-properties.js')) },
+    alias: {
+      '#element-properties': fileURLToPath(output('element-properties.js')),
+      '#complete-view': fileURLToPath(new URL('./complete-view.js', import.meta.url)),
+    },
     bundle: true, minify: true, format: 'esm', write: false,
   }),
   build({

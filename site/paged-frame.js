@@ -1,5 +1,6 @@
 import { openMeshPackage } from './src/stream/meshSource.js';
 import { readProperties } from '#element-properties';
+import { completeView } from '#complete-view';
 
 window.addEventListener('dragover', event => {
   if (!event.dataTransfer.types.includes('Files')) return;
@@ -42,11 +43,11 @@ try {
   const view = globalThis.__ioviewerMeshLod;
   if (!view) throw new Error(document.querySelector('#ioviewer-message').textContent || 'WebGL недоступен.');
   await view.ready;
-  while (view.stats().triangles === 0) {
+  await completeView(() => {
     const message = document.querySelector('#ioviewer-message');
     if (!message.hidden) throw new Error(message.textContent);
-    await new Promise(resolve => requestAnimationFrame(resolve));
-  }
+    return view.stats();
+  }, () => new Promise(resolve => requestAnimationFrame(resolve)));
   parent.postMessage({ type: 'ioviewer-page-ready' }, '*');
 } catch (error) {
   parent.postMessage({ type: 'ioviewer-page-error', error: error.message }, '*');
