@@ -11,7 +11,10 @@ using NwcIO;
 using NwcIO.Model;
 using NwcIO.Scene;
 using PclIO;
+using PclIO.Formats.Ept;
 using PclIO.Formats.Leica;
+using PclIO.Formats.Potree;
+using PclIO.Formats.Tiles3d;
 using PclIO.Scene;
 using PlaIO.Scene;
 using TdbIO;
@@ -57,12 +60,14 @@ internal static partial class Program
             ".pln" or ".pla" or ".bpn" => ReadArchicad(path),
             ".glb" => (GlbViewerImporter.Load(path), []),
             ".obj" => (ObjViewerImporter.Load(path), []),
-            // The folder tells the engine the format. From the manifest it would parse the first 8 KB, and the exception
-            // about a longer or a foreign one stops the AOT build of .NET 11 with "memory access out of bounds".
-            ".js" or ".json" when Path.GetFileName(path).ToLowerInvariant() is "cloud.js" or "metadata.json" or "ept.json" or "tileset.json" =>
-                ReadPoints(Path.GetDirectoryName(path)!),
+            // Open the chosen manifest directly: the generic probe can fail on long JSON in AOT, and
+            // opening the containing folder can select a different dataset.
+            ".js" when Path.GetFileName(path).Equals("cloud.js", StringComparison.OrdinalIgnoreCase) => ReadPoints(path, PotreeDocument.Open(path)),
+            ".json" when Path.GetFileName(path).Equals("metadata.json", StringComparison.OrdinalIgnoreCase) => ReadPoints(path, PotreeDocument.Open(path)),
+            ".json" when Path.GetFileName(path).Equals("ept.json", StringComparison.OrdinalIgnoreCase) => ReadPoints(path, EptDocument.Open(path)),
+            ".json" when Path.GetFileName(path).Equals("tileset.json", StringComparison.OrdinalIgnoreCase) => ReadPoints(path, Tiles3dDocument.Open(path)),
             ".json" => (JsonViewerImporter.Load(path), []),
-            _ => ReadPoints(path),
+            _ => ReadPoints(path, PclFile.Open(path)),
         };
 
     private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadNwd(string path)
@@ -253,9 +258,9 @@ internal static partial class Program
         return (new ViewerDocument(result.Document), result.Diagnostics);
     }
 
-    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadPoints(string path)
+    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadPoints(string path, PclDocument document)
     {
-        using var cloud = PclFile.Open(path);
+        using var cloud = document;
         long count = (cloud as LgsxDocument)?.GetEncodedPointCount() ?? cloud.TotalPointCount;
         bool showIntensity = cloud.Kind is PclFileKind.LeicaLgsx or PclFileKind.LeicaLgs;
         var colors = new Dictionary<int, List<byte>>();

@@ -39,6 +39,11 @@ test('a tileset leads to its root and a FARO scan to its folder', () => {
   assert.deepEqual(open('p/Scan_001.fls/Main', 'p/Scan_001.fls/Scans/1/Params'), ['p/Scan_001.fls']);
 });
 
+test('a tileset does not hide independent models in its folder or a sibling folder', () => {
+  assert.deepEqual(open('p/tiles/tileset.json', 'p/tiles/tile.pnts', 'p/tiles/mesh.obj', 'p/other/model.obj', 'p/other/scan.pnts'),
+    ['p/tiles/tileset.json', 'p/tiles/mesh.obj', 'p/other/model.obj', 'p/other/scan.pnts']);
+});
+
 test('files of other programs do not hide the model', () => {
   assert.deepEqual(open('m/House.db1', 'm/xslib.db1', 'm/ref/crane.dwg', 'm/old/House.db1'), ['m/House.db1']);
   assert.deepEqual(open('m/house.ifc', 'm/metadata.json', 'm/parts.csv'), ['m/house.ifc']);
@@ -47,4 +52,19 @@ test('files of other programs do not hide the model', () => {
   assert.deepEqual(open('a/house.pln', 'a/house.bpn'), ['a/house.pln']);
   assert.deepEqual(open('a/house.bpn'), ['a/house.bpn']);
   assert.deepEqual(open('c/readme.txt'), []);
+});
+
+test('an NWL hides caches in its folder tree, not in a sibling folder', () => {
+  assert.deepEqual(open('p/nav/all.nwl', 'p/nav/a.nwc', 'p/nav/sub/b.NWD', 'p/other/independent.nwd'),
+    ['p/nav/all.nwl', 'p/other/independent.nwd']);
+});
+
+test('ASC is a fallback, including when a joined project is present', () => {
+  assert.deepEqual(open('p/scan.asc', 'p/readme.txt'), ['p/scan.asc']);
+  assert.deepEqual(open('p/all.nwf', 'p/scan.asc'), ['p/all.nwf']);
+});
+
+test('a joined project does not offer a backup beside its PLN', () => {
+  assert.deepEqual(open('p/all.nwf', 'p/house.pln', 'p/House.BPN', 'p/older/house.bpn'),
+    ['p/all.nwf', 'p/house.pln', 'p/older/house.bpn']);
 });

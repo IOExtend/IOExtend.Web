@@ -519,8 +519,10 @@ dismissButton.addEventListener('click', () => {
   (viewer.hidden ? openButton : replaceButton).focus();
 });
 
+const canOpenDrop = () => !workspace.hidden && !opening && !isModelSelectionLocked();
+
 function openDrop(files) {
-  if (workspace.hidden || opening || isModelSelectionLocked()) return;
+  if (!canOpenDrop()) return;
   if (files.length === 1 && !files[0].path.includes('/')) selectViewerFile(files[0].file);
   else selectViewerFiles(files);
 }
@@ -564,15 +566,17 @@ window.addEventListener('drop', event => {
   event.preventDefault();
   dragDepth = 0;
   workspace.classList.remove('dragging');
+  if (!canOpenDrop()) return;
   // Listing a large folder takes time, and a model chosen meanwhile replaces it.
   const drop = droppedFolder = {};
+  const isCurrent = () => droppedFolder === drop && canOpenDrop();
   showStatus(message('view.check'));
   droppedFiles(event.dataTransfer).then(files => {
-    if (droppedFolder !== drop) return;
+    if (!isCurrent()) return;
     showStatus('');
     openDrop(files);
   }, error => {
-    if (droppedFolder === drop) showStatus(() => t('view.failed', { detail: error.message }), true);
+    if (isCurrent()) showStatus(() => t('view.failed', { detail: error.message }), true);
   });
 });
 

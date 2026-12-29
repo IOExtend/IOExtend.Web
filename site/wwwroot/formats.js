@@ -70,13 +70,34 @@ export const viewerFormats = [
 // These files only point at the data beside them.
 const folderFormats = new Set(['.nwf', '.nwl', '.rcp', '.srf', '.smf', '.c3db', '.sbf']);
 const datasetFiles = new Set(['cloud.js', 'metadata.json', 'ept.json', 'tileset.json']);
-// These models stand on their own beside a project that joins other files.
-const standaloneFormats = new Set(['.rvt', '.rfa', '.ifc', '.ifczip', '.dwg', '.pln', '.pla']);
-// Project folders hold such files for other purposes too, and Archicad keeps its backup beside the project.
-const commonFormats = new Set(['.json', '.csv', '.asc', '.bin', '.bpn']);
+// Project folders hold such files for other purposes too.
+const commonFormats = new Set(['.json', '.csv', '.asc', '.bin']);
 
 const nameOf = path => path.slice(path.lastIndexOf('/') + 1);
 const folderOf = path => path.slice(0, path.lastIndexOf('/') + 1);
+
+function isCompanion(path, project) {
+  const folder = folderOf(project);
+  if (!path.startsWith(folder)) return false;
+  const relative = path.slice(folder.length);
+  const extension = extensionOf(path);
+  switch (nameOf(project)) {
+    case 'tileset.json': return extension === '.pnts' || extension === '.glb';
+    case 'ept.json': return /^ept-(data|hierarchy|sources)\//.test(relative);
+    case 'cloud.js': return extension === '.bin';
+    case 'metadata.json': return relative === 'octree.bin' || relative === 'hierarchy.bin';
+  }
+  switch (extensionOf(project)) {
+    case '.nwl':
+    case '.nwf': return extension === '.nwc' || extension === '.nwd';
+    case '.rcp': return extension === '.rcs';
+    case '.srf':
+    case '.smf': return path.startsWith(`${project}.data/`);
+    case '.db1': return ['.ifc', '.ifczip', '.dwg'].includes(extension);
+    case '.fls': return path.startsWith(`${project}/`);
+    default: return false;
+  }
+}
 
 export const canView = name => viewerFormats.includes(extensionOf(name)) || datasetFiles.has(name.toLowerCase());
 export const needsFolder = name => folderFormats.has(extensionOf(name)) || datasetFiles.has(name.toLowerCase());
@@ -92,22 +113,34 @@ export function findModels(items) {
     return isTekla(path) || datasetFiles.has(name) && (name !== 'metadata.json' || paths.has(folderOf(path).toLowerCase() + 'octree.bin'));
   });
   // A tileset refers to further tilesets in its subfolders, and a Tekla folder can hold other models.
-  const roots = datasets.filter(({ path }) => !datasets.some(other =>
-    other.path !== path && folderOf(path) !== folderOf(other.path) && path.startsWith(folderOf(other.path))));
+  const roots = datasets.filter(({ path }) => {
+    const name = nameOf(path).toLowerCase();
+    return (name !== 'tileset.json' && !isTekla(path)) || !datasets.some(other =>
+      name === nameOf(other.path).toLowerCase() &&
+      folderOf(path) !== folderOf(other.path) && path.startsWith(folderOf(other.path)));
+  });
   // A FARO scan is a folder, so its own path is opened.
   const scans = items.map(({ path }) => path.match(/^(.+)\/Scans\/1\/Params$/i)?.[1]).filter(Boolean)
     .map(path => ({ file: new File([], nameOf(path)), path }));
   // PinPoint keeps earlier versions of a project in its data folder.
   const joined = items.filter(({ path }) => folderFormats.has(extensionOf(path)) && !/\.s[mr]f\.data\//i.test(path));
   const projects = [...joined, ...roots, ...scans];
+  const models = items.filter(({ path }) => {
+    const lower = path.toLowerCase();
+    // A BPN remains a model unless its PLN is selected in the same directory.
+    return canView(nameOf(path)) && !(lower.endsWith('.bpn') && paths.has(lower.slice(0, -4) + '.pln'));
+  });
   if (projects.length) {
-    // The drawings and IFC files in a Tekla folder are its reference models.
-    const tekla = roots.filter(({ path }) => isTekla(path)).map(({ path }) => folderOf(path));
-    return [...projects, ...items.filter(({ path }) =>
-      standaloneFormats.has(extensionOf(path)) && !tekla.some(folder => path.startsWith(folder)))];
+    const projectPaths = projects.map(({ path }) => path.toLowerCase());
+    const manifests = new Set([...joined, ...datasets, ...scans].map(({ path }) => path));
+    return [...projects, ...models.filter(({ path }) => {
+      const lower = path.toLowerCase();
+      return !manifests.has(path) && nameOf(lower) !== 'xslib.db1' && !/\.s[mr]f\.data\//.test(lower)
+        && extensionOf(lower) !== '.asc'
+        && !projectPaths.some(project => isCompanion(lower, project));
+    })];
   }
 
-  const models = items.filter(({ path }) => canView(nameOf(path)));
   const own = models.filter(({ path }) => !commonFormats.has(extensionOf(path)));
   return own.length ? own : models;
 }
