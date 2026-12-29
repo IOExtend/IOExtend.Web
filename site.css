@@ -348,9 +348,8 @@ h1 { margin: 0; font-size: 2rem; line-height: 1.12; letter-spacing: -.02em; text
 }
 
 .viewer-frame { display: block; flex: 1; width: 100%; min-height: 0; border: 0; }
-/* Stage the sandboxed viewer at the final viewer box so it loads the detail and draws its first WebGL frame at the
-   settled size. Browsers give a frame with no opacity at all only a few animation frames per second, and the detail
-   loads frame by frame. */
+/* Stage the sandboxed viewer at the final viewer box so it draws its first WebGL frame at the settled size. Browsers give a
+   frame with no opacity at all only a few animation frames per second, and the detail loads frame by frame. */
 .viewer-loading { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .001; }
 
 @media (max-width: 1240px) {
