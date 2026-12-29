@@ -81,6 +81,9 @@ jobs:
           dotnet publish web/site/native-aot/IOExtend.Reader.csproj -c Release -o reader --artifacts-path build/reader `
             "-p:IOViewerSource=$PWD/ioviewer" "-p:RvtIOProgressSource=$PWD/rvtio" "-p:EmscriptenSdkToolsPath=$sdk/"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install the viewer's packages
+        working-directory: ioviewer/src/IOViewer/Viewer
+        run: npm ci
       - name: Build the site
         shell: pwsh
         run: |
@@ -150,13 +153,16 @@ jobs:
           node-version: 24
       - name: Publish to gh-pages
         run: |
+          # A repeated run of one release must not take its own files for those of the previous release.
+          if [ "$(git -C pages log -1 --format=%s)" = "Publish $GITHUB_REF_NAME" ]; then rm -f pages/release-files.txt; fi
           node web/site/merge-pages.mjs site pages
           cd pages
           git add --all
-          if git diff --cached --quiet; then echo 'This release is already published.'; exit; fi
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit --quiet --message "Publish $GITHUB_REF_NAME"
-          git push origin HEAD:gh-pages
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit --quiet --message "Publish $GITHUB_REF_NAME"
+            git push origin HEAD:gh-pages
+          fi
           # GitHub does not build Pages for a push made with the token of a workflow.
           gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
       - name: Wait for the site

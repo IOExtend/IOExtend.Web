@@ -27,6 +27,9 @@ test('keeps the files of the previous release and drops those of older ones', as
   await write(pages, { '.git/HEAD': 'ref', 'index.html': '0', 'ui/0/site.js': '0' });
   await publish('1', { 'index.html': '1', 'ui/1/site.js': '1' });
   assert.deepEqual((await versions()), ['0', '1']);
+  // Git on Windows may check the list out with CRLF.
+  const list = join(pages, 'release-files.txt');
+  await writeFile(list, (await readFile(list, 'utf8')).replaceAll('\n', '\r\n'));
   await publish('2', { 'index.html': '2', 'ui/2/site.js': '2' });
   assert.deepEqual((await readdir(join(pages, 'ui'), { recursive: true })).filter(name => name.endsWith('.js')).length, 2);
   await assert.rejects(readFile(join(pages, 'ui/0/site.js')), { code: 'ENOENT' });
