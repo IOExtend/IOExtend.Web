@@ -14,4 +14,17 @@ export const viewerTheme = `
   .ioviewer-rail-button.active, .ioviewer-tool.active {
     box-shadow: inset 0 -2px #08465b;
   }
+  /* Reduce wrapping on short phone-sized frames without shrinking the buttons. */
+  @media (max-width: 599px) and (max-height: 400px) {
+    .ioviewer-toolbar {
+      flex-wrap: wrap;
+      justify-content: center;
+      row-gap: 4px;
+      width: max-content;
+      max-width: calc(100% - 24px);
+      padding-block: 4px;
+    }
+    .ioviewer-toolbar-group { padding-inline: 3px; }
+    .ioviewer-toolbar-label { display: none; }
+  }
 `;

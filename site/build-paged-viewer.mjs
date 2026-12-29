@@ -36,12 +36,16 @@ const html = `<!doctype html>
 <title>IOViewer</title>
 <style>${css.replace(/<\/style/gi, '<\\/style')}
 ${viewerTheme}
-#stream-controls { left: 50%; top: 14px; transform: translateX(-50%); padding: 6px; display: flex; gap: 6px; }
-#stream-controls > * { background: var(--button); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 6px; }
+#stream-controls { position: absolute; inset: 14px 0 auto; display: flex; justify-content: center; gap: 6px; }
+#stream-controls > * { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 6px 10px; }
+#stream-controls > button { pointer-events: auto; cursor: pointer; }
+/* Loading statistics stay a caption above the element count instead of a panel over the scene. */
+#stream-controls > span:not([id]) { position: fixed; right: 14px; bottom: 27px; padding: 0; border: 0; background: none; color: var(--viewport-text, #94a3b8); font-size: 11px; }
+@media (max-width: 1060px) { #stream-controls > span:not([id]) { display: none; } }
 </style>
 <canvas id="ioviewer-canvas" aria-label="3D-модель"></canvas>
 <div id="ioviewer-ui">
-  <div id="stream-controls" class="ioviewer-floating">
+  <div id="stream-controls">
     <button type="button" id="fit">Показать модель целиком</button>
     <button type="button" id="retry" hidden>Повторить загрузку</button>
   </div>

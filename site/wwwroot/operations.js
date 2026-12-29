@@ -165,6 +165,7 @@ function showStatus(state, message, error = false) {
 }
 
 function showFile() {
+  drop.toggleAttribute('data-file', Boolean(modelFile));
   byId('operation-file').textContent = modelFile?.name ?? t('dropHere');
   byId('operation-accept').textContent = modelFile
     ? fileSize(modelFile.size)
@@ -376,6 +377,7 @@ async function start(event) {
   renderResults(state);
   showStatus(state, '');
   updateControls(state);
+  cancel.focus();
   const timer = setInterval(() => renderClock(job), 1000);
 
   async function exportGroup(group, index) {
@@ -460,7 +462,9 @@ async function start(event) {
     task = undefined;
     document.dispatchEvent(new Event('operation-statechange'));
     renderProgress();
+    const focused = document.activeElement === cancel;
     if (!panel.hidden) updateControls(states[mode]);
+    if (focused) submit.focus();
   }
 }
 

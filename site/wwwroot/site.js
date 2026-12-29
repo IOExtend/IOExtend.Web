@@ -13,6 +13,7 @@ const input = document.querySelector('#file-input');
 const openButton = document.querySelector('#open-file');
 const replaceButton = document.querySelector('#replace-file');
 const cancelButton = document.querySelector('#cancel');
+const dismissButton = document.querySelector('#dismiss-status');
 const status = document.querySelector('#status');
 const openingProgress = document.querySelector('#open-progress');
 const openingMeter = document.querySelector('#open-meter');
@@ -62,6 +63,8 @@ function showStatus(text, error = false) {
   statusText = typeof text === 'function' ? text : () => localize(text);
   status.textContent = statusText();
   status.toggleAttribute('data-error', error);
+  // On a short window the message sits below the fold, once the opening layout is gone.
+  if (error) requestAnimationFrame(() => status.parentElement.parentElement.scrollIntoView({ block: 'nearest' }));
 }
 
 function startOpeningProgress() {
@@ -73,6 +76,7 @@ function startOpeningProgress() {
 
   updateElapsed();
   openingMeter.value = 0;
+  workspace.style.setProperty('--opened', '0%');
   percentLabel.textContent = '≈ 0%';
   openingProgress.hidden = false;
   elapsedTimer = setInterval(updateElapsed, 1000);
@@ -96,6 +100,7 @@ function updateOpenButtons() {
 function showProgress(open, { percent, key, completed, total, level, label }) {
   if (opening !== open) return;
   openingMeter.value = Math.max(openingMeter.value, percent);
+  workspace.style.setProperty('--opened', `${openingMeter.value}%`);
   percentLabel.textContent = `≈ ${openingMeter.value}%`;
   showStatus(() => {
     const options = { maximumFractionDigits: 1 };
@@ -396,7 +401,7 @@ async function openFile(file) {
     disposeScratch(oldScratch);
     viewer.hidden = modelBar.hidden = false;
     dropArea.hidden = true;
-    modelName.textContent = file.name;
+    modelName.textContent = modelName.title = file.name;
     performance.measure('ioextend:first-frame', { start: started });
 
     function showResult() {
@@ -443,6 +448,11 @@ cancelButton.addEventListener('click', () => {
   open.controller.abort();
   finish(open);
   showStatus(message('view.canceled'));
+  (viewer.hidden ? openButton : replaceButton).focus();
+});
+
+dismissButton.addEventListener('click', () => {
+  showStatus('');
   (viewer.hidden ? openButton : replaceButton).focus();
 });
 
