@@ -172,11 +172,12 @@ jobs:
           node-version: 24
       - name: Publish to gh-pages
         run: |
+          # release-tag.txt on gh-pages names the deployed tag. The history of the branch is not fetched, and a commit made
+          # there later (a custom domain, say) would hide the last publish.
+          deployed=$(cat pages/release-tag.txt 2>/dev/null || true)
           # A repeated run of one release must not take its own files for those of the previous release.
-          if [ "$(git -C pages log -1 --format=%s)" = "Publish $GITHUB_REF_NAME" ]; then rm -f pages/release-files.txt; fi
-          # The last publish on gh-pages names the deployed tag. An older tag would roll the live site back, so it is refused
-          # before anything is merged. The same tag may run again.
-          deployed=$(git -C pages log --format=%s --grep='^Publish ' -1 | sed 's/^Publish //')
+          if [ "$deployed" = "$GITHUB_REF_NAME" ]; then rm -f pages/release-files.txt; fi
+          # An older tag would roll the live site back, so it is refused before anything is merged. The same tag may run again.
           # A pre-release (v1.1-rc1) sorts before its release (v1.1).
           if [ -n "$deployed" ] && [ "$deployed" != "$GITHUB_REF_NAME" ] &&
              [ "$(printf '%s\n%s\n' "$deployed" "$GITHUB_REF_NAME" | sed 's/-/~/' | sort -V | tail -n 1)" != "$(echo "$GITHUB_REF_NAME" | sed 's/-/~/')" ]; then
@@ -184,12 +185,13 @@ jobs:
             exit 1
           fi
           node web/site/merge-pages.mjs site pages
+          # A new tag changes this file even when its pages are the same.
+          printf '%s\n' "$GITHUB_REF_NAME" > pages/release-tag.txt
           cd pages
           git add --all
-          # A new tag is recorded even when its pages are the same, so that the deployed tag stays right.
-          if ! git diff --cached --quiet || [ "$deployed" != "$GITHUB_REF_NAME" ]; then
+          if ! git diff --cached --quiet; then
             git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              commit --quiet --allow-empty --message "Publish $GITHUB_REF_NAME"
+              commit --quiet --message "Publish $GITHUB_REF_NAME"
             git push origin HEAD:gh-pages
           fi
           # GitHub does not build Pages for a push made with the token of a workflow.
