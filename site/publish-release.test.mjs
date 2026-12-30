@@ -13,7 +13,7 @@ const step = workflow.split('- name: Publish to gh-pages\n        run: |\n')[1].
 const bash = process.platform === 'win32'
   ? join(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/bash.exe') : 'bash';
 
-test('refuses a tag older than the published one after an unrelated gh-pages commit', async context => {
+test('preserves the custom domain on publish and refuses older tags after a gh-pages edit', async context => {
   const root = await mkdtemp(join(tmpdir(), 'publish-release-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, 'gitconfig'), '');
@@ -67,10 +67,11 @@ test('refuses a tag older than the published one after an unrelated gh-pages com
   await refused('v1.1.0', 'v1.2.0');
   await refused('v1.2.0-rc1', 'v1.2.0');
 
-  // A repeated run of the deployed tag keeps the files of the release before it.
+  // A newer tag keeps the branch's custom domain, and a retry keeps the previous release's files.
   await published('v1.3.0');
-  await commit('CNAME', 'site.example', 'Create CNAME again');
+  assert.equal(git(origin, 'show', 'gh-pages:CNAME'), 'site.example');
   await published('v1.3.0');
+  assert.equal(git(origin, 'show', 'gh-pages:CNAME'), 'site.example');
   assert(deployedFiles().includes('v1.2.0.js'), deployedFiles().join());
   assert.equal(git(origin, 'show', 'gh-pages:release-tag.txt'), 'v1.3.0\n');
 
