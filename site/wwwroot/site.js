@@ -188,13 +188,16 @@ function runWorker(open, path, data, startupTimeout, idleTimeout) {
 let strictReader = false;
 function followProperties({ scratch, started }, worker) {
   scratch.reader = worker;
+  let stop;
   scratch.properties = new Promise((resolve, reject) => {
     function finish(callback, value) {
       worker.terminate();
       scratch.reader = undefined;
+      scratch.stopProperties = undefined;
       scratch.directory.removeEntry('triangles').catch(error => console.debug('IOExtend scratch', error.message));
       callback(value);
     }
+    stop = () => finish(reject, new Error('The properties were stopped.'));
     worker.onerror = worker.onmessageerror = event => {
       event.preventDefault();
       finish(reject, new Error('The reader stopped before the properties were complete.'));
@@ -211,6 +214,7 @@ function followProperties({ scratch, started }, worker) {
       } catch (error) { finish(reject, error); }
     };
   });
+  scratch.stopProperties = stop;
   scratch.properties.catch(() => {});
 }
 
@@ -381,7 +385,9 @@ async function openFile({ file, source }) {
     }
     if (!result) {
       // The reader of the shown model may still write its properties, and two readers need twice the memory.
+      // Its properties job is stopped now and the shown geometry stays. The job settles at once, so the next reader can start.
       const { signal } = open.controller;
+      displayedScratch?.stopProperties?.();
       await Promise.race([
         displayedScratch?.properties?.catch(() => {}),
         new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })),
