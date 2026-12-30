@@ -418,7 +418,6 @@ internal static partial class Runner
     {
         var sceneError = warnings.FirstOrDefault(item => item.Severity == SceneSeverity.Error);
         if (sceneError is not null) throw new InvalidDataException(sceneError.Message);
-        if (document.Scene.Instances.Count == 0) throw new InvalidDataException("The model has no geometry to export.");
         var diagnostics = string.Join("\n", warnings.Take(30).Select(item => item.Message));
         if (!batch)
         {
@@ -439,6 +438,10 @@ internal static partial class Runner
 
     private static void WriteScene(ViewerDocument document, string output)
     {
+        // A family with a program writes its types to HTML even when its saved geometry is hidden. GLB and OBJ need geometry.
+        bool typesOnly = Path.GetExtension(output) == ".html" && document.FamilyTypes?.Program is not null;
+        if (document.Scene.Instances.Count == 0 && !typesOnly)
+            throw new InvalidDataException("The model has no geometry to export.");
         // Each file write crosses into JavaScript and may write directly to OPFS.
         const int bufferSize = 64 * 1024;
         using var stream = File.Create(output, bufferSize);
