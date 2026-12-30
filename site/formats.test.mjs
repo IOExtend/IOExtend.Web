@@ -91,6 +91,15 @@ test('a tileset leads to its root and a FARO scan to its folder', () => {
   assert.deepEqual(open('p/Scan_001.fls/Main', 'p/Scan_001.fls/Scans/1/Params'), ['p/Scan_001.fls']);
 });
 
+test('a FARO folder offers point exports independently of its name', () => {
+  for (const name of ['Scan', 'Scan.ifc']) {
+    const [model] = findModels([{ path: `p/${name}/Scans/1/Params`, file: { name: 'Params' } }]);
+    assert.equal(model.file.name, name);
+    assert.deepEqual(exportFormats(model.file.name, model.faroFolder).map(({ id }) => id), ids('scan.csv'));
+  }
+  assert.deepEqual(exportFormats('Scan'), []);
+});
+
 test('a tileset does not hide independent models in its folder or a sibling folder', () => {
   assert.deepEqual(open('p/tiles/tileset.json', 'p/tiles/tile.pnts', 'p/tiles/mesh.obj', 'p/other/model.obj', 'p/other/scan.pnts'),
     ['p/tiles/tileset.json', 'p/tiles/mesh.obj', 'p/other/model.obj', 'p/other/scan.pnts']);

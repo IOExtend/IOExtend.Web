@@ -1,0 +1,179 @@
+const assert = require('node:assert/strict');
+const { readFile } = require('node:fs/promises');
+const { createServer } = require('node:http');
+const { extname, resolve, sep } = require('node:path');
+const { chromium } = require('playwright');
+
+const [framework, profile, one, two, lines] = process.argv.slice(2);
+assert(lines, 'Usage: node scene-export-smoke.cjs <scene-reader _framework> <reader-profile.js> <one-triangle.nwc> <two-triangle.nwc> <line-only.nwc>');
+const prefix = '/scene-reader/_framework/';
+const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.css': 'text/css' };
+
+(async () => {
+  const caches = await Promise.all([one, two, lines].map(async path => [...await readFile(path)]));
+  const server = createServer(async (request, response) => {
+    const path = new URL(request.url, 'http://localhost').pathname;
+    const isFramework = path.startsWith(prefix);
+    const root = isFramework ? resolve(framework) : resolve(__dirname, 'wwwroot');
+    const file = resolve(root, path === '/' ? 'index.html' : path.slice(isFramework ? prefix.length : 1));
+    try {
+      assert(file.startsWith(root + sep));
+      const bytes = await readFile(path === '/reader-profile.js' ? profile : file);
+      response.writeHead(200, { 'Content-Type': mime[extname(file)] ?? 'application/octet-stream' }).end(bytes);
+    } catch { response.writeHead(404).end(); }
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: process.env.VIEWER_CHROME });
+    const page = await browser.newPage({ locale: 'en-US' });
+    const url = `http://127.0.0.1:${server.address().port}/#export`;
+    await page.goto(url);
+    const results = await page.evaluate(async ([one, two, lines]) => {
+      const item = (path, ...parts) => ({ path, file: new File(parts, path.split('/').pop()) });
+      async function run(path, files, format) {
+        const worker = new Worker('./scene-reader.js', { type: 'module' });
+        try {
+          return await new Promise((done, reject) => {
+            const timer = setTimeout(() => reject(new Error(`Timed out: ${format || 'view'} ${path}`)), 30000);
+            worker.onerror = event => { clearTimeout(timer); reject(new Error(event.message)); };
+            worker.onmessage = async ({ data }) => {
+              if (data.progress) return;
+              clearTimeout(timer);
+              const { file, html, ...status } = data;
+              done({ ...status, text: await (file ?? html)?.text() });
+            };
+            worker.postMessage({ path, files, format, suffix: '.' + format });
+          });
+        } finally { worker.terminate(); }
+      }
+      const bounds = [0, 0, 0, 10, 10, 10];
+      const ept = { bounds, boundsConforming: bounds, dataType: 'binary', hierarchyType: 'json', points: 2,
+        span: 128, version: '1.1.0', schema: ['X', 'Y', 'Z'].map(name => ({ name, type: 'signed', size: 4 })), extra: 'x'.repeat(9000) };
+      const tileset = { asset: { version: '1.0' }, geometricError: 0, root: {
+        boundingVolume: { box: [5, 5, 5, 5, 0, 0, 0, 5, 0, 0, 0, 5] }, geometricError: 0, content: { uri: 'tile.pnts' },
+      } };
+      const feature = JSON.stringify({ POINTS_LENGTH: 3, POSITION: { byteOffset: 0 } }).padEnd(60, ' ');
+      const positions = new Float32Array([3, 3, 3, 4, 4, 4, 5, 5, 5]);
+      const header = new Uint32Array([0x73746e70, 1, 28 + feature.length + positions.byteLength, feature.length, positions.byteLength, 0, 0]);
+      const clouds = [item('p/ept.json', JSON.stringify(ept)), item('p/ept-hierarchy/0-0-0-0.json', '{"0-0-0-0":2}'),
+        item('p/ept-data/0-0-0-0.bin', new Int32Array([1, 1, 1, 2, 2, 2])), item('p/tile.pnts', header, feature, positions)];
+      const rgb = item('rgb.xyz', '1 2 3 255 0 0\n4 5 6 0 255 0\n');
+      const first = item('p/model.nwc', Uint8Array.from(one));
+      const sub = item('p/sub/model.nwc', Uint8Array.from(two));
+      const lineCache = item('p/line.nwc', Uint8Array.from(lines));
+      const nwl = (entries, files, format) => run('p/site.nwl', [item('p/site.nwl', entries), ...files], format);
+      const both = [...clouds, item('p/tileset.json', JSON.stringify(tileset))];
+      const results = {
+        ept: await run('p/ept.json', both, 'xyz'),
+        tiles: await run('p/tileset.json', both, 'xyz'),
+        brokenTiles: await run('p/ept.json', [...clouds, item('p/tileset.json', '{broken')], 'xyz'),
+        brokenEpt: await run('p/tileset.json', [...both.slice(1), item('p/ept.json', '{broken')], 'xyz'),
+        rgbScene: await run(rgb.path, [rgb], 'scene'), rgbHtml: await run(rgb.path, [rgb], 'html'),
+        lineObj: await nwl('line.nwc', [lineCache], 'obj'),
+      };
+      for (const format of ['obj', 'ifc', 'ifc4']) {
+        results[format + 'Ambiguous'] = await nwl('C:\\old\\model.nwc', [first, sub], format);
+        results[format + 'Alias'] = await nwl('model.nwc\nMODEL.NWC\nC:\\old\\model.nwc', [first], format);
+        results[format + 'Explicit'] = await nwl('sub/model.nwc', [first, sub], format);
+        results[format + 'Partial'] = await nwl('model.nwc\nC:\\old\\model.nwc', [first, sub], format);
+      }
+      for (const format of ['ifc', 'ifc4']) {
+        results[format + 'Lines'] = await nwl('line.nwc', [lineCache], format);
+        results[format + 'Mixed'] = await nwl('model.nwc\nline.nwc', [first, lineCache], format);
+      }
+      return results;
+    }, caches);
+    const failures = [];
+    function check(label, run) {
+      try { run(); console.log(`${label}: passed`); }
+      catch (error) { failures.push(label); console.error(`${label}: ${error.message}`); }
+    }
+    const records = (result, pattern) => {
+      assert(result.text, JSON.stringify(result));
+      return [...result.text.matchAll(pattern)].length;
+    };
+    check('selected dataset drives point export', () => {
+      for (const [name, values] of [['ept', [1, 2]], ['tiles', [3, 4, 5]], ['brokenTiles', [1, 2]], ['brokenEpt', [3, 4, 5]]]) {
+        const result = results[name];
+        assert(result.text, JSON.stringify(result));
+        assert.deepEqual(result.text.trim().split(/\r?\n/).map(row => row.split(/\s+/).map(Number)),
+          values.map(value => [value, value, value]), name);
+      }
+    });
+    check('IOScene reports lost point colours, HTML keeps them', () => {
+      assert(results.rgbScene.text, JSON.stringify(results.rgbScene));
+      assert.match(results.rgbScene.diagnostics, /colou?r/i);
+      assert.doesNotMatch(results.rgbHtml.diagnostics, /colou?r/i);
+      const metadata = results.rgbHtml.text.match(/<script id="ioviewer-meta"[^>]*>(.*?)<\/script>/s)?.[1];
+      assert(metadata && JSON.parse(metadata).geometries.some(geometry => geometry.colors?.n === 6), metadata);
+    });
+    for (const format of ['obj', 'ifc', 'ifc4']) check(`NWL resolution in ${format}`, () => {
+      const count = format === 'obj' ? /^f /gm : /^#\d+=IFCPRODUCTDEFINITIONSHAPE\(/gm;
+      assert.equal(results[format + 'Ambiguous'].localized?.key, 'view.missingFiles');
+      assert.equal(results[format + 'Ambiguous'].missingFiles, true);
+      assert.equal(records(results[format + 'Alias'], count), 1);
+      assert.equal(records(results[format + 'Explicit'], count), 2);
+      assert.equal(records(results[format + 'Partial'], count), 1);
+      assert.match(results[format + 'Partial'].diagnostics, /NWL entry not found/);
+      assert.equal(results[format + 'Partial'].missingFiles, true);
+    });
+    for (const [format, schema] of [['ifc', 'IFC2X3'], ['ifc4', 'IFC4']]) check(`geometric ${schema} output`, () => {
+      assert.equal(records(results.lineObj, /^l /gm), 2);
+      assert.equal(results[format + 'Lines'].localized?.key, 'view.noGeometry');
+      assert.equal(results[format + 'Lines'].text, undefined);
+      const mixed = results[format + 'Mixed'];
+      assert.match(mixed.text, new RegExp(`FILE_SCHEMA\\(\\('${schema}'\\)\\)`));
+      assert.equal(records(mixed, /^#\d+=IFCPRODUCTDEFINITIONSHAPE\(/gm), 1);
+      assert.match(mixed.diagnostics, /1 of 2 .*mesh/i);
+      assert.doesNotMatch(results[format + 'Explicit'].diagnostics, /source meshes/);
+    });
+    async function pick(selector, entries) {
+      await page.locator(selector).evaluate((input, entries) => {
+        const files = new DataTransfer();
+        for (const [path, data] of entries) {
+          const file = new File([Array.isArray(data) ? Uint8Array.from(data) : data], path.split('/').pop());
+          Object.defineProperty(file, 'webkitRelativePath', { value: path });
+          files.items.add(file);
+        }
+        input.files = files.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }, entries);
+    }
+    await pick('#operation-input', [['wanted.nwl', 'model.nwc']]);
+    await pick('#operation-folder', [['wrong/aaa.nwl', 'model.nwc']]);
+    const miss = await page.locator('#operation-status').textContent();
+    await pick('#operation-folder', [['right/aaa.nwl', 'model.nwc'], ['right/wanted.nwl', 'model.nwc']]);
+    check('folder retry retains the requested name', () => assert.match(miss, /wanted\.nwl/));
+    const chosen = await page.locator('#operation-file').textContent();
+    check('folder retry selects the requested model', () => assert.equal(chosen, 'wanted.nwl'));
+
+    await page.reload();
+    await pick('#operation-folder', [
+      ['folder/Scan/Scans/1/Params', 'NumRows=1 NumCols=2 RowStartAngle=0 RowEndAngle=1 ColEndAngle=1'],
+      ['folder/Scan/Scans/1/ScanDataStream0', [100, 0, 30, 0, 200, 0, 40, 0]],
+    ]);
+    const faro = await page.locator('#operation-file').textContent();
+    const xyz = page.locator('#format-list input[value=xyz]');
+    if (await xyz.count()) {
+      await xyz.check();
+      await page.locator('#run-operation').click();
+      await page.waitForSelector('#operation-downloads a, #operation-downloads [data-error]');
+      const link = page.locator('#operation-downloads a');
+      if (await link.count()) {
+        const downloading = page.waitForEvent('download');
+        await link.click();
+        const download = await downloading;
+        const xyzText = await readFile(await download.path(), 'utf8');
+        check('extensionless FARO exports two XYZ points', () => {
+          assert.equal(download.suggestedFilename(), 'Scan.xyz');
+          assert.equal(xyzText.trim().split(/\r?\n/).length, 2);
+        });
+      } else check('extensionless FARO exports XYZ', () => assert.fail('The export did not produce a download'));
+    } else check('extensionless FARO offers export formats', () => assert.fail(faro));
+    assert.deepEqual(failures, []);
+  } finally {
+    await browser?.close();
+    await new Promise(done => server.close(done));
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
