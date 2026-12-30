@@ -46,15 +46,47 @@ const navisworks = [
   ['clash-xml', 'format.clashXml', '.clashes.xml', nwc, navisFlag('--clash-xml'), true],
   ['clash-html', 'format.clashHtml', '.clashes.html', nwc, navisFlag('--clash-html'), true],
 ];
+// The scene-reader bundle writes these formats; the id tells it which one.
+const scene = [
+  ['glb', 'format.glb', '.glb', 'SceneReader'],
+  ['obj', 'format.obj', '.obj', 'SceneReader'],
+  ['scene', 'format.scene', '.scene.json', 'SceneReader'],
+  ['html', 'format.html', '.html', 'SceneReader'],
+];
+const drawing = [['dxf', 'format.dxf', '.dxf', 'SceneReader'], ...scene];
+const tekla = [
+  ['ifc', 'format.ifc', '.ifc', 'SceneReader'],
+  ['full', 'format.full', '.full.json', 'SceneReader'],
+  ...scene,
+];
+// NwcIO writes only a summary of an assembly as JSON, without its tree and properties.
+const assembly = [
+  ['ifc', 'format.ifc', '.ifc', 'SceneReader'],
+  ['ifc4', 'format.ifc4', '.ifc4.ifc', 'SceneReader'],
+  ...scene,
+];
+// A scene keeps no colours of the points, so a cloud is not offered as GLB or OBJ.
+const points = [
+  ...['las', 'laz', 'e57', 'ply', 'pcd', 'xyz', 'pts'].map(id => [id, `format.${id}`, `.${id}`, 'SceneReader']),
+  ...scene.filter(([id]) => id === 'scene' || id === 'html'),
+];
 
 export const extensionOf = name => name.match(/\.[^.]+$/)?.[0].toLowerCase() ?? '';
 
-export function exportFormats(name) {
+export function exportFormats(name, faroFolder = false) {
   const extension = extensionOf(name);
-  const choices = extension === '.rvt' ? [...revit, ...project] : extension === '.rfa' ? revit
-    : ['.nwc', '.nwd'].includes(extension) ? navisworks : [];
+  const choices = faroFolder ? points : extension === '.rvt' ? [...revit, ...project] : extension === '.rfa' ? revit
+    : ['.nwc', '.nwd'].includes(extension) ? navisworks : canView(name) ? sceneFormats(name, extension) : [];
   return choices.map(([id, titleKey, suffix, tool, args, optional = false]) =>
     ({ id, titleKey, get title() { return t(titleKey); }, suffix, tool, args, optional }));
+}
+
+function sceneFormats(name, extension) {
+  if (datasetFiles.has(name.toLowerCase())) return points;
+  const choices = extension === '.dwg' ? drawing : extension === '.db1' ? tekla
+    : ['.nwf', '.nwl'].includes(extension) ? assembly
+    : ['.ifc', '.ifczip', '.pln', '.pla', '.bpn', '.glb', '.obj', '.json'].includes(extension) ? scene : points;
+  return choices.filter(([, , suffix]) => extensionOf(suffix) !== extension);
 }
 
 export function isRevit(name) {
@@ -102,8 +134,17 @@ export const canView = name => viewerFormats.includes(extensionOf(name)) || data
 export const needsFolder = name => folderFormats.has(extensionOf(name)) || datasetFiles.has(name.toLowerCase());
 export const usesMainReader = name => isRevit(name) || extensionOf(name) === '.nwc';
 
-/** Finds what to open among `{ file, path }` items: the projects that join other files and the models beside them, or else every model. */
-export function findModels(items, { includeTiles = false } = {}) {
+/**
+ * Finds what to open among `{ file, path }` items: the projects that join other files and the models beside them, or else
+ * every model. With `wanted` it finds the files of that name.
+ */
+export function findModels(items, { wanted, includeTiles = false } = {}) {
+  if (wanted) {
+    const isWanted = ({ file }) => file.name === wanted;
+    // A tileset can lie in many subfolders under one name, and only its root is a model.
+    const models = findModels(items).filter(isWanted);
+    return models.length ? models : items.filter(isWanted);
+  }
   const paths = new Set(items.map(({ path }) => path.toLowerCase()));
   // Tekla keeps a profile library beside every model.
   const isTekla = path => extensionOf(path) === '.db1' && nameOf(path).toLowerCase() !== 'xslib.db1';
@@ -120,7 +161,7 @@ export function findModels(items, { includeTiles = false } = {}) {
   });
   // A FARO scan is a folder, so its own path is opened.
   const scans = items.map(({ path }) => path.match(/^(.+)\/Scans\/1\/Params$/i)?.[1]).filter(Boolean)
-    .map(path => ({ file: new File([], nameOf(path)), path }));
+    .map(path => ({ file: new File([], nameOf(path)), path, faroFolder: true }));
   // PinPoint keeps earlier versions of a project in its data folder.
   const joined = items.filter(({ path }) => folderFormats.has(extensionOf(path)) && !/\.s[mr]f\.data\//i.test(path));
   const projects = [...joined, ...roots, ...scans];

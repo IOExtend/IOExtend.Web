@@ -312,8 +312,8 @@ function offerFolder(name) {
   statusFolder.hidden = false;
 }
 
-function selectModel({ file, path, loose }, files) {
-  selectModelFile(file, usesMainReader(file.name) ? undefined : { path, files, loose });
+function selectModel({ file, path, faroFolder, loose }, files) {
+  selectModelFile(file, !faroFolder && usesMainReader(file.name) ? undefined : { path, files, faroFolder, loose });
 }
 
 function showModelChoices(selected = 0) {
@@ -330,12 +330,7 @@ function showModelChoices(selected = 0) {
 function selectViewerFiles(files, wanted) {
   if (opening || isModelSelectionLocked()) return;
   droppedFolder = undefined;
-  let models = findModels(files);
-  if (wanted) {
-    const isWanted = ({ file }) => file.name === wanted;
-    // A tileset can lie in many subfolders under one name, and only its root is a model.
-    models = models.some(isWanted) ? models.filter(isWanted) : files.filter(isWanted);
-  }
+  const models = findModels(files, { wanted });
   // Tile payloads can swamp the default list, but the same extensions are also used by stand-alone models.
   const expanded = !wanted && models.some(({ file }) => file.name.toLowerCase() === 'tileset.json')
     ? findModels(files, { includeTiles: true }) : models;
@@ -353,7 +348,7 @@ function selectViewerFiles(files, wanted) {
 
 async function openFile({ file, source }) {
   const started = performance.now();
-  const mainReader = usesMainReader(file.name);
+  const mainReader = !source?.faroFolder && usesMainReader(file.name);
   if (mainReader && threaded && (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined')) {
     if (!fallbackReader) {
       showStatus(message('workerFailed'), true);
