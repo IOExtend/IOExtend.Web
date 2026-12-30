@@ -44,6 +44,12 @@ test('a tileset does not hide independent models in its folder or a sibling fold
     ['p/tiles/tileset.json', 'p/tiles/mesh.obj', 'p/other/model.obj', 'p/other/scan.pnts']);
 });
 
+test('the expanded tileset list includes GLB and PNTS files without expanding other project types', () => {
+  const items = ['p/tileset.json', 'p/tile.pnts', 'p/models/mesh.glb', 'p/all.nwf', 'p/cache.nwc'].map(path => ({ path }));
+  assert.deepEqual(findModels(items, { includeTiles: true }).map(({ path }) => path),
+    ['p/all.nwf', 'p/tileset.json', 'p/tile.pnts', 'p/models/mesh.glb']);
+});
+
 test('files of other programs do not hide the model', () => {
   assert.deepEqual(open('m/House.db1', 'm/xslib.db1', 'm/ref/crane.dwg', 'm/old/House.db1'), ['m/House.db1']);
   assert.deepEqual(open('m/house.ifc', 'm/metadata.json', 'm/parts.csv'), ['m/house.ifc']);

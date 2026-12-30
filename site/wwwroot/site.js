@@ -22,7 +22,8 @@ const status = document.querySelector('#status');
 const statusFolder = document.querySelector('#status-folder');
 const statusModels = document.querySelector('#status-models');
 const statusModel = document.querySelector('#status-model');
-const openModelButton = statusModels.querySelector('button');
+const openModelButton = statusModels.querySelector('button[type="submit"]');
+const showTileFiles = document.querySelector('#show-tile-files');
 const openingProgress = document.querySelector('#open-progress');
 const openingMeter = document.querySelector('#open-meter');
 const percentLabel = document.querySelector('#open-percent');
@@ -105,7 +106,7 @@ function finish(open) {
 
 function updateOpenButtons() {
   const locked = Boolean(opening) || isModelSelectionLocked();
-  for (const button of [openButton, folderButton, replaceButton, replaceFolderButton, statusFolder, openModelButton])
+  for (const button of [openButton, folderButton, replaceButton, replaceFolderButton, statusFolder, openModelButton, showTileFiles])
     button.disabled = locked;
 }
 
@@ -315,6 +316,16 @@ function selectModel({ file, path, loose }, files) {
   selectModelFile(file, usesMainReader(file.name) ? undefined : { path, files, loose });
 }
 
+function showModelChoices(selected = 0) {
+  const choices = document.createDocumentFragment();
+  offered.models.forEach(({ path }, index) => choices.append(new Option(path, index)));
+  statusModel.replaceChildren(choices);
+  statusModel.selectedIndex = selected;
+  showTileFiles.hidden = !offered.withTiles;
+  statusModels.hidden = false;
+  statusModel.focus();
+}
+
 // Opens the model of a folder, or lets the user pick one of several.
 function selectViewerFiles(files, wanted) {
   if (opening || isModelSelectionLocked()) return;
@@ -325,16 +336,18 @@ function selectViewerFiles(files, wanted) {
     // A tileset can lie in many subfolders under one name, and only its root is a model.
     models = models.some(isWanted) ? models.filter(isWanted) : files.filter(isWanted);
   }
+  // Tile payloads can swamp the default list, but the same extensions are also used by stand-alone models.
+  const expanded = !wanted && models.some(({ file }) => file.name.toLowerCase() === 'tileset.json')
+    ? findModels(files, { includeTiles: true }) : models;
+  const withTiles = expanded.length > models.length ? expanded : undefined;
   if (!models.length) {
     showStatus(wanted ? message('folderWithout', { name: wanted }) : message('folderEmpty'), true);
     if (wanted) offerFolder(wanted);
-  } else if (models.length === 1) selectModel(models[0], files);
+  } else if (models.length === 1 && !withTiles) selectModel(models[0], files);
   else {
-    offered = { models, files };
+    offered = { models, files, withTiles };
     showStatus(message('chooseModel'));
-    statusModel.replaceChildren(...models.map(({ path }, index) => new Option(path, index)));
-    statusModels.hidden = false;
-    statusModel.focus();
+    showModelChoices();
   }
 }
 
@@ -502,6 +515,13 @@ folderInput.addEventListener('change', () => {
 statusModels.addEventListener('submit', event => {
   event.preventDefault();
   selectModel(offered.models[statusModel.value], offered.files);
+});
+
+showTileFiles.addEventListener('click', () => {
+  const selected = offered.models[statusModel.value]?.path;
+  offered.models = offered.withTiles;
+  offered.withTiles = undefined;
+  showModelChoices(Math.max(0, offered.models.findIndex(({ path }) => path === selected)));
 });
 
 cancelButton.addEventListener('click', () => {

@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
-const { readFile } = require('node:fs/promises');
-const { extname, resolve, sep } = require('node:path');
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { basename, extname, join, resolve, sep } = require('node:path');
 const { chromium } = require('playwright');
 
 const [frameworkDirectory] = process.argv.slice(2);
@@ -40,6 +41,52 @@ async function checkDuplicateDrops(page) {
   const labels = await page.locator('#status-model option').allTextContents();
   assert.notEqual(labels[0], labels[1], 'Same-named choices must have distinct labels');
   console.log('Same-named OBJ choices open 3 and 4 vertices respectively.');
+}
+
+function triangleGlb() {
+  const json = JSON.stringify({ asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }], meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] }],
+    bufferViews: [{ buffer: 0, byteLength: 36, target: 34962 }], buffers: [{ byteLength: 36 }] });
+  const padded = json.padEnd(Math.ceil(json.length / 4) * 4);
+  const packed = words => Buffer.from(new Uint32Array(words).buffer);
+  const positions = Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer);
+  return Buffer.concat([packed([0x46546c67, 2, 28 + padded.length + positions.length, padded.length, 0x4e4f534a]),
+    Buffer.from(padded), packed([positions.length, 0x004e4942]), positions]);
+}
+
+async function checkTilesetFolder(page) {
+  const folder = await mkdtemp(join(tmpdir(), 'viewer-tiles-'));
+  try {
+    await mkdir(join(folder, 'models'));
+    const feature = Buffer.from('{"POINTS_LENGTH":2,"POSITION":{"byteOffset":0}}'.padEnd(60));
+    const points = Buffer.from(new Float32Array([0, 0, 0, 1, 1, 1]).buffer);
+    const header = Buffer.from(new Uint32Array([0x73746e70, 1, 28 + feature.length + points.length,
+      feature.length, points.length, 0, 0]).buffer);
+    await Promise.all([
+      writeFile(join(folder, 'tile.pnts'), Buffer.concat([header, feature, points])),
+      writeFile(join(folder, 'models', 'triangle.glb'), triangleGlb()),
+      writeFile(join(folder, 'tileset.json'), JSON.stringify({ asset: { version: '1.0' }, geometricError: 0, root: {
+        boundingVolume: { sphere: [0, 0, 0, 2] }, geometricError: 0, content: { uri: 'tile.pnts' },
+      } })),
+    ]);
+    const options = page.locator('#status-model option');
+    const showTiles = page.getByRole('button', { name: 'Show GLB and PNTS files' });
+    const root = basename(folder);
+    const chooseFolder = () => page.locator('#folder-input').setInputFiles(folder);
+    await chooseFolder();
+    assert(await showTiles.isVisible(), 'A tileset folder must offer access to its GLB and PNTS files');
+    assert.deepEqual(await options.allTextContents(), [`${root}/tileset.json`]);
+    assert.equal(await openChoice(page, { label: `${root}/tileset.json` }), 2);
+    await chooseFolder();
+    await showTiles.click();
+    assert.deepEqual((await options.allTextContents()).sort(),
+      [`${root}/models/triangle.glb`, `${root}/tile.pnts`, `${root}/tileset.json`]);
+    assert.equal(await openChoice(page, { label: `${root}/models/triangle.glb` }), 3);
+    console.log('Folder picker opens the 2-point tileset and reveals the independent 3-vertex GLB.');
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 }
 
 (async () => {
@@ -113,6 +160,7 @@ async function checkDuplicateDrops(page) {
       assert.equal(countPoints(results[2]), 2, 'A broken neighboring tileset does not affect EPT');
       console.log('Browser output: EPT 2 points, tileset 3 points, EPT beside an invalid tileset 2 points.');
       await checkDuplicateDrops(page);
+      await checkTilesetFolder(page);
     } finally {
       await browser.close();
     }
