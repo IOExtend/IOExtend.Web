@@ -240,6 +240,32 @@ const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applica
     check('incomplete folder does not trigger a loose-file retry', () => assert.doesNotMatch(folderStatus, /Choose the folder/));
 
     await page.reload();
+    const rootTileset = 'survey/tileset.json';
+    const nestedTileset = 'survey/nested/tileset.json';
+    await pick('#operation-folder', [...complete, [nestedTileset, manifest], ['survey/nested/tile.pnts', tile(3)]]);
+    const picker = page.locator('#operation-model');
+    const modelPaths = () => picker.locator('option').allTextContents();
+    const compact = await modelPaths();
+    check('the compact Export list contains only the root tileset', () => assert.deepEqual(compact, [rootTileset]));
+    const expandTiles = page.getByRole('button', { name: 'Show nested tilesets, GLB and PNTS files' });
+    if (await expandTiles.isVisible()) {
+      await expandTiles.click();
+      const expanded = await modelPaths();
+      const selected = await picker.locator('option:checked').textContent();
+      await runXyz();
+      const rootPoints = await downloadXyz();
+      await picker.selectOption({ label: nestedTileset });
+      await runXyz();
+      const nestedPoints = await downloadXyz();
+      check('expanded Export lists and exports independent nested tilesets', () => {
+        assert.deepEqual(expanded.sort(), ['survey/nested/tile.pnts', nestedTileset, 'survey/tile.pnts', rootTileset]);
+        assert.equal(selected, rootTileset);
+        assert.deepEqual(rootPoints, [[1, 1, 1], [2, 2, 2]]);
+        assert.deepEqual(nestedPoints, [[1, 1, 1], [2, 2, 2], [3, 3, 3]]);
+      });
+    } else check('expanded Export lists and exports independent nested tilesets', () => assert.fail('No expand button'));
+
+    await page.reload();
     await page.evaluate(() => {
       const files = new DataTransfer();
       for (const x of [11, 21]) files.items.add(new File([

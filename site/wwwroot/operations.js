@@ -32,6 +32,7 @@ const chooseFile = byId('choose-operation');
 const folderInput = byId('operation-folder');
 const chooseFolder = byId('choose-operation-folder');
 const modelChoice = byId('operation-model');
+const showTileFiles = byId('show-operation-tile-files');
 const submit = byId('run-operation');
 const cancel = byId('cancel-operation');
 const status = byId('operation-status');
@@ -152,6 +153,7 @@ function clearResults(state) {
 function updateControls(state) {
   const running = Boolean(task);
   chooseFile.disabled = chooseFolder.disabled = modelChoice.disabled = allFormats.disabled = running;
+  showTileFiles.disabled = running;
   targetVersion.disabled = running || mode !== 'downgrade' || !targetReleases(state.version).length;
   drop.classList.toggle('busy', running);
   for (const checkbox of panel.querySelectorAll('input[type=checkbox]')) checkbox.disabled = running;
@@ -180,7 +182,9 @@ function showFile() {
     : modes[mode].accept.replaceAll('.', '').toUpperCase().split(',').join(', ');
   chooseFile.textContent = t(modelFile ? 'chooseAnother' : 'chooseFile');
   chooseFolder.hidden = mode !== 'export';
-  modelChoice.hidden = mode !== 'export' || !(offered?.models.length > 1) || offered.files !== modelSource?.files;
+  const choosingModel = mode === 'export' && offered && offered.files === modelSource?.files;
+  modelChoice.hidden = !choosingModel || offered.models.length < 2;
+  showTileFiles.hidden = !choosingModel || !offered.withTiles;
 }
 
 function showVersions(state) {
@@ -355,9 +359,15 @@ function selectFiles(files) {
     showStatus(states.export, wanted ? message('folderWithout', { name: wanted }) : message('folderEmpty'), true);
     return;
   }
-  offered = { models, files };
-  modelChoice.replaceChildren(...models.map(({ path }, index) => new Option(path, index)));
+  const expanded = !wanted && models.some(({ file }) => file.name.toLowerCase() === 'tileset.json')
+    ? findModels(files, { includeTiles: true }) : models;
+  offered = { models, files, withTiles: expanded.length > models.length ? expanded : undefined };
+  listOffered();
   selectOffered(0);
+}
+
+function listOffered() {
+  modelChoice.replaceChildren(...offered.models.map(({ path }, index) => new Option(path, index)));
 }
 
 function selectOffered(index) {
@@ -534,6 +544,15 @@ folderInput.addEventListener('change', () => {
   folderInput.value = '';
 });
 modelChoice.addEventListener('change', () => selectOffered(modelChoice.value));
+showTileFiles.addEventListener('click', () => {
+  if (task || !offered?.withTiles || offered.files !== modelSource?.files) return;
+  offered.models = offered.withTiles;
+  offered.withTiles = undefined;
+  listOffered();
+  modelChoice.selectedIndex = offered.models.findIndex(({ path }) => path === modelSource.path);
+  showFile();
+  modelChoice.focus();
+});
 targetVersion.addEventListener('change', () => {
   const state = states.downgrade;
   state.target = Number(targetVersion.value);
