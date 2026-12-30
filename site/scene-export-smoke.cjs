@@ -184,6 +184,61 @@ const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applica
     const chosen = await page.locator('#operation-file').textContent();
     check('folder retry selects the requested model', () => assert.equal(chosen, 'wanted.nwl'));
 
+    function tile(count) {
+      const feature = Buffer.from(JSON.stringify({ POINTS_LENGTH: count, POSITION: { byteOffset: 0 } }).padEnd(60));
+      const points = Buffer.from(Float32Array.from({ length: count * 3 }, (_, i) => 1 + Math.floor(i / 3)).buffer);
+      const header = Buffer.from(new Uint32Array([0x73746e70, 1, 28 + feature.length + points.length,
+        feature.length, points.length, 0, 0]).buffer);
+      return [...Buffer.concat([header, feature, points])];
+    }
+    const manifest = JSON.stringify({ asset: { version: '1.0' }, geometricError: 0, root: {
+      boundingVolume: { sphere: [0, 0, 0, 10] }, geometricError: 0, content: { uri: 'tile.pnts' },
+    } });
+    const complete = [['survey/tileset.json', manifest], ['survey/tile.pnts', tile(2)]];
+    async function runXyz() {
+      await page.locator('#format-list input[value=xyz]').check();
+      await page.locator('#run-operation').click();
+      await page.locator('#cancel-operation').waitFor({ state: 'hidden' });
+    }
+    async function downloadXyz() {
+      const link = page.locator('#operation-downloads a');
+      if (!await link.count()) return await page.locator('#operation-status').textContent();
+      const downloading = page.waitForEvent('download');
+      await link.click();
+      const text = await readFile(await (await downloading).path(), 'utf8');
+      return text.trim().split(/\r?\n/).map(row => row.split(/\s+/).map(Number));
+    }
+
+    await page.reload();
+    await page.evaluate(manifest => {
+      const files = new DataTransfer();
+      files.items.add(new File([manifest], 'tileset.json'));
+      files.items.add(new File(['9 9 9\n'], 'unrelated.xyz'));
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer: files, cancelable: true }));
+    }, manifest);
+    await runXyz();
+    const retryStatus = await page.locator('#operation-status').textContent();
+    const bounds = [0, 0, 0, 10, 10, 10];
+    const ept = JSON.stringify({ bounds, boundsConforming: bounds, dataType: 'binary', hierarchyType: 'json',
+      points: 1, span: 128, version: '1.1.0', schema: ['X', 'Y', 'Z'].map(name => ({ name, type: 'signed', size: 4 })) });
+    await pick('#operation-folder', [...complete, ['survey/ept.json', ept],
+      ['survey/ept-hierarchy/0-0-0-0.json', '{"0-0-0-0":1}'],
+      ['survey/ept-data/0-0-0-0.bin', [...new Uint8Array(new Int32Array([9, 9, 9]).buffer)]]]);
+    const retryChoice = await page.locator('#operation-file').textContent();
+    await runXyz();
+    const retryPoints = await downloadXyz();
+    check('incomplete loose tileset retries the same dataset in a folder', () => {
+      assert.match(retryStatus, /Choose the folder/);
+      assert.equal(retryChoice, 'tileset.json');
+      assert.deepEqual(retryPoints, [[1, 1, 1], [2, 2, 2]]);
+    });
+
+    await page.reload();
+    await pick('#operation-folder', [complete[0]]);
+    await runXyz();
+    const folderStatus = await page.locator('#operation-status').textContent();
+    check('incomplete folder does not trigger a loose-file retry', () => assert.doesNotMatch(folderStatus, /Choose the folder/));
+
     await page.reload();
     await page.evaluate(() => {
       const files = new DataTransfer();

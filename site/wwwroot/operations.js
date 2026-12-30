@@ -483,6 +483,7 @@ async function start(event) {
       if (job.signal.aborted) throw error;
       if (group.length > 1 && error.localized?.key === 'operationMemory') return false;
       job.missingFiles ||= error.missingFiles;
+      job.noGeometry ||= error.localized?.key === 'view.noGeometry';
       for (const item of group)
         state.results.push({ title: item.titleKey, error: error.localized ?? error.message, diagnostics: error.diagnostics });
     } finally {
@@ -505,7 +506,10 @@ async function start(event) {
     const completed = state.results.filter(result => result.file).length;
     // Files chosen one by one can still miss the ones beside them.
     const wholeFolder = modelSource && !modelSource.loose && modelSource.path.includes('/');
-    const askFolder = job.missingFiles && (!wholeFolder || extensionOf(modelFile.name) === '.nwl');
+    // A dataset reader can return no geometry without reporting missing companion files.
+    const askFolder = job.mode === 'export' && (
+      job.missingFiles && (!wholeFolder || extensionOf(modelFile.name) === '.nwl') ||
+      !wholeFolder && !completed && job.noGeometry && needsFolder(modelFile.name));
     if (askFolder) wantedModel = modelFile.name;
     showStatus(state, askFolder ? message('view.missingFiles') : completed === formats.length ? message('done')
       : completed ? message('partlyDone', { done: completed, total: formats.length }) : message('failed'), !completed);
