@@ -21,8 +21,8 @@ permissions:
 # The libraries are built from source. To release with newer ones, change these revisions.
 env:
   RVTIO: f39fc1f445dd47dd201279e0a2db05907089fedc
-  IOVIEWER: 930145c2d10c823ef3df661f5292342497f7d1cd
-  NWCIO: v0.22.0
+  IOVIEWER: 92a379852676ce2d9dcff0db13110295022fc011
+  NWCIO: 7ff241dfa9e4e2d78c2394b71ce934f533b8d8a7
 
 jobs:
   build:
