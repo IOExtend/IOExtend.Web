@@ -18,6 +18,10 @@ async function openChoice(page, choice) {
   await picker.selectOption(choice);
   const previous = await page.locator('#viewer').getAttribute('src');
   await page.locator('#status-models button[type="submit"]').click();
+  return openedVertexCount(page, previous);
+}
+
+async function openedVertexCount(page, previous) {
   await page.waitForFunction(src => {
     const viewer = document.querySelector('#viewer');
     return !viewer.hidden && viewer.getAttribute('src') !== src && document.querySelector('#cancel').hidden;
@@ -102,6 +106,49 @@ async function checkTilesetFolder(page) {
   }
 }
 
+async function checkLooseTilesetRetry(page) {
+  const folder = await mkdtemp(join(tmpdir(), 'viewer-retry-'));
+  try {
+    const manifest = tileset('tile.pnts');
+    const tile = pointTile(2);
+    const drop = withTile => page.evaluate(({ manifest, tile, withTile }) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([manifest], 'tileset.json'));
+      transfer.items.add(new File(['v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n'], 'unrelated.obj'));
+      if (withTile) transfer.items.add(new File([new Uint8Array(tile)], 'tile.pnts'));
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, cancelable: true }));
+    }, { manifest, tile: [...tile], withTile });
+    const retry = page.locator('#status-folder');
+    const noGeometry = page.locator('#status[data-error]').filter({ hasText: 'no geometry to display' });
+    const submit = page.locator('#status-models button[type="submit"]');
+    await writeFile(join(folder, 'tileset.json'), manifest);
+
+    // A real folder selection uses the provided tree; it is not a loose drop.
+    await page.locator('#folder-input').setInputFiles(folder);
+    await noGeometry.waitFor({ timeout: 30000 });
+    assert(!(await retry.isVisible()), 'An empty tileset already selected as a folder does not prompt again');
+
+    await drop(false);
+    await page.locator('#status-model').selectOption({ label: 'tileset.json' });
+    await submit.click();
+    await noGeometry.waitFor({ timeout: 30000 });
+    assert(await retry.isVisible(), 'A loose tileset selected alongside an unrelated OBJ must offer a folder retry');
+
+    await Promise.all([writeFile(join(folder, 'tile.pnts'), tile), writeFile(join(folder, 'unrelated.glb'), triangleGlb())]);
+    const previous = await page.locator('#viewer').getAttribute('src');
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), retry.click()]);
+    await chooser.setFiles(folder);
+    assert.equal(await openedVertexCount(page, previous), 2, 'The folder retry opens the requested tileset');
+
+    await drop(true);
+    assert.equal(await openChoice(page, { label: 'tileset.json' }), 2, 'Dropped tiles work without a folder picker');
+    assert(!(await retry.isVisible()));
+    console.log('Loose tileset drops offer a folder retry only when needed and open directly with their tile.');
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
 (async () => {
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, 'http://localhost').pathname;
@@ -174,6 +221,7 @@ async function checkTilesetFolder(page) {
       console.log('Browser output: EPT 2 points, tileset 3 points, EPT beside an invalid tileset 2 points.');
       await checkDuplicateDrops(page);
       await checkTilesetFolder(page);
+      await checkLooseTilesetRetry(page);
     } finally {
       await browser.close();
     }

@@ -475,7 +475,9 @@ async function openFile({ file, source }) {
   } catch (error) {
     if (!open.controller.signal.aborted) {
       showStatus(() => t('view.failed', { detail: localize(error.localized ?? error.message) }), true);
-      if (error.missingFiles && !wholeFolder) offerFolder(file.name);
+      // Some folder-backed readers return an empty scene without a missing-file diagnostic.
+      if (!wholeFolder && (error.missingFiles || error.localized?.key === 'view.noGeometry' && needsFolder(file.name)))
+        offerFolder(file.name);
     }
   } finally {
     dismissEarlyGeometry(open);
