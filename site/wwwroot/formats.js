@@ -111,10 +111,10 @@ export function findModels(items, { includeTiles = false } = {}) {
     const name = nameOf(path).toLowerCase();
     return isTekla(path) || datasetFiles.has(name) && (name !== 'metadata.json' || paths.has(folderOf(path).toLowerCase() + 'octree.bin'));
   });
-  // A tileset refers to further tilesets in its subfolders, and a Tekla folder can hold other models.
+  // Nested tilesets can be dependencies or independent models. Keep the default list on the roots.
   const roots = datasets.filter(({ path }) => {
     const name = nameOf(path).toLowerCase();
-    return (name !== 'tileset.json' && !isTekla(path)) || !datasets.some(other =>
+    return (name === 'tileset.json' ? includeTiles : !isTekla(path)) || !datasets.some(other =>
       name === nameOf(other.path).toLowerCase() &&
       folderOf(path) !== folderOf(other.path) && path.startsWith(folderOf(other.path)));
   });

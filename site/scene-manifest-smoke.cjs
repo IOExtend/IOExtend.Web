@@ -55,23 +55,33 @@ function triangleGlb() {
     Buffer.from(padded), packed([positions.length, 0x004e4942]), positions]);
 }
 
+function pointTile(count) {
+  const feature = Buffer.from(JSON.stringify({ POINTS_LENGTH: count, POSITION: { byteOffset: 0 } }).padEnd(60));
+  const points = Buffer.from(Float32Array.from({ length: count * 3 }, (_, axis) => Math.floor(axis / 3)).buffer);
+  const header = Buffer.from(new Uint32Array([0x73746e70, 1, 28 + feature.length + points.length,
+    feature.length, points.length, 0, 0]).buffer);
+  return Buffer.concat([header, feature, points]);
+}
+
+function tileset(uri) {
+  return JSON.stringify({ asset: { version: '1.0' }, geometricError: 0, root: {
+    boundingVolume: { sphere: [0, 0, 0, 10] }, geometricError: 0, content: { uri },
+  } });
+}
+
 async function checkTilesetFolder(page) {
   const folder = await mkdtemp(join(tmpdir(), 'viewer-tiles-'));
   try {
     await mkdir(join(folder, 'models'));
-    const feature = Buffer.from('{"POINTS_LENGTH":2,"POSITION":{"byteOffset":0}}'.padEnd(60));
-    const points = Buffer.from(new Float32Array([0, 0, 0, 1, 1, 1]).buffer);
-    const header = Buffer.from(new Uint32Array([0x73746e70, 1, 28 + feature.length + points.length,
-      feature.length, points.length, 0, 0]).buffer);
     await Promise.all([
-      writeFile(join(folder, 'tile.pnts'), Buffer.concat([header, feature, points])),
+      writeFile(join(folder, 'tile.pnts'), pointTile(2)),
       writeFile(join(folder, 'models', 'triangle.glb'), triangleGlb()),
-      writeFile(join(folder, 'tileset.json'), JSON.stringify({ asset: { version: '1.0' }, geometricError: 0, root: {
-        boundingVolume: { sphere: [0, 0, 0, 2] }, geometricError: 0, content: { uri: 'tile.pnts' },
-      } })),
+      writeFile(join(folder, 'tileset.json'), tileset('tile.pnts')),
+      writeFile(join(folder, 'models', 'child.pnts'), pointTile(3)),
+      writeFile(join(folder, 'models', 'tileset.json'), tileset('child.pnts')),
     ]);
     const options = page.locator('#status-model option');
-    const showTiles = page.getByRole('button', { name: 'Show GLB and PNTS files' });
+    const showTiles = page.getByRole('button', { name: 'Show nested tilesets, GLB and PNTS files' });
     const root = basename(folder);
     const chooseFolder = () => page.locator('#folder-input').setInputFiles(folder);
     await chooseFolder();
@@ -80,10 +90,13 @@ async function checkTilesetFolder(page) {
     assert.equal(await openChoice(page, { label: `${root}/tileset.json` }), 2);
     await chooseFolder();
     await showTiles.click();
-    assert.deepEqual((await options.allTextContents()).sort(),
-      [`${root}/models/triangle.glb`, `${root}/tile.pnts`, `${root}/tileset.json`]);
+    assert.deepEqual((await options.allTextContents()).sort(), [`${root}/models/child.pnts`,
+      `${root}/models/tileset.json`, `${root}/models/triangle.glb`, `${root}/tile.pnts`, `${root}/tileset.json`]);
+    assert.equal(await openChoice(page, { label: `${root}/models/tileset.json` }), 3);
+    await chooseFolder();
+    await showTiles.click();
     assert.equal(await openChoice(page, { label: `${root}/models/triangle.glb` }), 3);
-    console.log('Folder picker opens the 2-point tileset and reveals the independent 3-vertex GLB.');
+    console.log('Folder picker opens the 2-point root tileset, 3-point nested tileset and 3-vertex GLB.');
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
