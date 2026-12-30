@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The viewer's Revit reader compiled ahead of time to WebAssembly by NativeAOT-LLVM. It shares its sources and its
+       JavaScript contract with IOExtend.Web, whose release takes the output of this project as its _framework folder. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>IOExtend.Web</AssemblyName>
+    <LangVersion>14.0</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <SelfContained>true</SelfContained>
+    <PublishTrimmed>true</PublishTrimmed>
+    <MSBuildEnableWorkloadResolver>false</MSBuildEnableWorkloadResolver>
+    <DotNetJsApi>true</DotNetJsApi>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <!-- The compiler of this preview fails on its own instrumentation data. -->
+    <IlcPgoOptimize>false</IlcPgoOptimize>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
+    <SuppressAotAnalysisWarnings>true</SuppressAotAnalysisWarnings>
+    <NativeDebugSymbols>false</NativeDebugSymbols>
+    <DebugType>none</DebugType>
+    <EmccInitialHeapSize>67108864</EmccInitialHeapSize>
+    <EmccMaximumHeapSize>4294901760</EmccMaximumHeapSize>
+    <EmccStackSize>5242880</EmccStackSize>
+    <EmccFlags>$(EmccFlags) --pre-js &quot;$(MSBuildProjectDirectory.Replace('\', '/'))/gc-settings.js&quot;</EmccFlags>
+    <NativeAotLlvmVersion>10.0.0-rc.1.26357.1</NativeAotLlvmVersion>
+    <DefineConstants>$(DefineConstants);RVT_PARTITION_SCRATCH;LOCAL_MESH_PAGES;NATIVE_AOT_READER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Program.cs;../RevitFamily.cs;../BrowserFileStream.cs;../BrowserScratchStream.cs;../ScratchPageStream.cs;../operations/SourceGeometry.cs" />
+    <Compile Include="../parallel/*.cs" />
+    <PackageReference Include="Microsoft.DotNet.ILCompiler.LLVM" Version="$(NativeAotLlvmVersion)" />
+    <PackageReference Include="runtime.$(NETCoreSdkPortableRuntimeIdentifier).Microsoft.DotNet.ILCompiler.LLVM" Version="$(NativeAotLlvmVersion)" />
+    <!-- Without this System.IO.Compression throws at run time, and the readers take that for damaged data. -->
+    <DirectPInvoke Include="libSystem.IO.Compression.Native" />
+    <PackageReference Include="NwcIO.Scene" Version="0.17.0" />
+    <ProjectReference Include="$(IOViewerSource)/src/IOViewer/IOViewer.csproj" />
+    <ProjectReference Include="$(RvtIOProgressSource)/src/RvtIO.Scene/RvtIO.Scene.csproj" />
+  </ItemGroup>
+  <Target Name="LinkCompression" BeforeTargets="LinkNativeLlvm">
+    <!-- zlib must follow the library that calls it. -->
+    <ItemGroup>
+      <NativeLibrary Include="$(IlcFrameworkNativePath)libSystem.IO.Compression.Native.a;$(IlcFrameworkNativePath)libz.a" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -1,6 +1,25 @@
 import * as meshStorage from './paged-storage.js';
 
-self.onmessage = async ({ data: { scratchDirectory, triangles, inlineViewer } }) => {
+// A cluster source the reader still had in memory, read like the file it did not have to write.
+function handleOf({ blocks, blockBytes, size }) {
+  return {
+    async getFile() { return new File([new Blob(blocks).slice(0, size)], 'partitions'); },
+    async createSyncAccessHandle() {
+      return {
+        getSize: () => size,
+        // Stops at the end of a block, like a file that returns less than it was asked for. The page builder reads on.
+        read(target, { at }) {
+          const inside = at % blockBytes, count = Math.min(target.byteLength, blockBytes - inside, Math.max(0, size - at));
+          if (count) target.set(new Uint8Array(blocks[Math.floor(at / blockBytes)], inside, count));
+          return count;
+        },
+        close() {},
+      };
+    },
+  };
+}
+
+self.onmessage = async ({ data: { scratchDirectory, triangles, cluster, inlineViewer } }) => {
   try {
     let html;
     if (inlineViewer) {
@@ -9,8 +28,7 @@ self.onmessage = async ({ data: { scratchDirectory, triangles, inlineViewer } })
       if (!viewer.ok) throw new Error('view.pageFailed');
       html = await viewer.blob();
     }
-    await scratchDirectory.removeEntry('triangles');
-    const source = await scratchDirectory.getFileHandle('partitions');
+    const source = cluster ? handleOf(cluster) : await scratchDirectory.getFileHandle('partitions');
     const pages = await scratchDirectory.getDirectoryHandle('pages', { create: true });
     let lastUpdate = -Infinity;
     function progress({ phase, completed, total, level }) {

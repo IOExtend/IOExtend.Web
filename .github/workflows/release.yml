@@ -1,0 +1,181 @@
+name: Release
+
+# A tag builds the whole site and publishes it. A pull request that touches the build only builds and checks it.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - site/**/*.csproj
+      - site/native-aot/**
+      - site/operations/**
+      - site/prepare-web-release.mjs
+      - site/merge-pages.mjs
+      - site/published-smoke.cjs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The libraries are built from source. To release with newer ones, change these revisions.
+env:
+  RVTIO: f39fc1f445dd47dd201279e0a2db05907089fedc
+  IOVIEWER: 930145c2d10c823ef3df661f5292342497f7d1cd
+  NWCIO: v0.22.0
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      MSBUILDDISABLENODEREUSE: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: web
+      - uses: actions/checkout@v7
+        with:
+          repository: IOExtend/RvtIO
+          ref: ${{ env.RVTIO }}
+          path: rvtio
+      - uses: actions/checkout@v7
+        with:
+          repository: IOExtend/IOViewer
+          ref: ${{ env.IOVIEWER }}
+          path: ioviewer
+      - uses: actions/checkout@v7
+        with:
+          repository: IOExtend/NwcIO
+          ref: ${{ env.NWCIO }}
+          path: nwcio
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.101
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install the WebAssembly tools
+        shell: pwsh
+        run: |
+          dotnet new globaljson --sdk-version 11.0.101 --roll-forward disable
+          dotnet workload install wasm-tools wasm-tools-net10 --version 11.0.100.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile the reader
+        shell: pwsh
+        run: |
+          $packs = Join-Path (Split-Path (Get-Command dotnet).Source) 'packs'
+          function Get-Tools([string] $name) {
+            $found = @(Get-Item "$packs/Microsoft.NET.Runtime.Emscripten.3.1.56.$name.win-x64/*/tools")
+            if ($found.Count -ne 1) { throw "Expected one Emscripten 3.1.56 $name pack, found $($found.Count)." }
+            $found[0].FullName
+          }
+          $sdk = Get-Tools Sdk
+          $env:DOTNET_EMSCRIPTEN_LLVM_ROOT = "$sdk/bin"
+          $env:DOTNET_EMSCRIPTEN_BINARYEN_ROOT = $sdk
+          $env:DOTNET_EMSCRIPTEN_NODE_JS = "$(Get-Tools Node)/bin/node.exe"
+          $env:EMSDK_PYTHON = "$(Get-Tools Python)/python.exe"
+          $env:EM_CACHE = "$(Get-Tools Cache)/emscripten/cache"
+          $env:EM_CONFIG = "$sdk/emscripten/.emscripten"
+          dotnet publish web/site/native-aot/IOExtend.Reader.csproj -c Release -o reader --artifacts-path build/reader `
+            "-p:IOViewerSource=$PWD/ioviewer" "-p:RvtIOProgressSource=$PWD/rvtio" "-p:EmscriptenSdkToolsPath=$sdk/"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install the viewer's packages
+        working-directory: ioviewer/src/IOViewer/Viewer
+        run: npm ci
+      - name: Build the site
+        shell: pwsh
+        run: |
+          dotnet publish web/site/IOExtend.Web.csproj -c Release -o publish --artifacts-path build/site -p:IOExtendAot=false `
+            "-p:IOExtendNativeReader=$PWD/reader" "-p:IOViewerSource=$PWD/ioviewer" "-p:RvtIOProgressSource=$PWD/rvtio"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the export and the downgrade
+        shell: pwsh
+        run: >
+          web/site/operations/Publish.ps1 -LargeHeap -Site publish/wwwroot -Build build/operations
+          -RvtIOProgressSource rvtio -DowngradeSource rvtio -NwcIOSource nwcio -IOViewerSource ioviewer
+      - name: Add the notices of the libraries
+        shell: pwsh
+        run: |
+          # GitHub Pages compresses files itself.
+          Get-ChildItem publish/wwwroot -Recurse -File -Include *.br, *.gz | Remove-Item
+          New-Item publish/wwwroot/.nojekyll -ItemType File | Out-Null
+          $notices = 'IOExtend.Web includes the components below. Each section is the notice file of the project it comes from.'
+          foreach ($library in @(@('RvtIO', 'rvtio'), @('IOViewer', 'ioviewer'), @('NwcIO', 'nwcio'))) {
+            $texts = foreach ($file in 'LICENSE', 'THIRD-PARTY-NOTICES.md') { Get-Content "$($library[1])/$file" -Raw -ErrorAction Stop }
+            $notices += "`n`n================ $($library[0]) ================`n`n" + ($texts -join "`n")
+          }
+          $notices.Replace("`r", '') | Set-Content publish/wwwroot/THIRD-PARTY-NOTICES.txt -Encoding utf8NoBOM
+      - name: Check the site in a browser
+        shell: bash
+        run: |
+          npm install --prefix browser playwright@1.66.0
+          npx --prefix browser playwright install chromium
+          python web/site/serve-preview.py publish/wwwroot --port 8976 &
+          trap "kill $!" EXIT
+          curl --silent --fail --output /dev/null --retry 10 --retry-connrefused http://127.0.0.1:8976/
+          NODE_PATH="$PWD/browser/node_modules" node web/site/published-smoke.cjs http://127.0.0.1:8976/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: publish/wwwroot
+          include-hidden-files: true
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pages: write
+    # Two tags pushed together are published one after the other.
+    concurrency:
+      group: pages
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: web
+      - uses: actions/checkout@v7
+        with:
+          ref: gh-pages
+          path: pages
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: site
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Publish to gh-pages
+        run: |
+          # A repeated run of one release must not take its own files for those of the previous release.
+          if [ "$(git -C pages log -1 --format=%s)" = "Publish $GITHUB_REF_NAME" ]; then rm -f pages/release-files.txt; fi
+          node web/site/merge-pages.mjs site pages
+          cd pages
+          git add --all
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit --quiet --message "Publish $GITHUB_REF_NAME"
+            git push origin HEAD:gh-pages
+          fi
+          # GitHub does not build Pages for a push made with the token of a workflow.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
+      - name: Wait for the site
+        run: |
+          address=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url)
+          for attempt in $(seq 60); do
+            if curl --silent --fail "$address?$GITHUB_RUN_ID-$attempt" | cmp --silent - site/index.html; then exit; fi
+            sleep 15
+          done
+          echo "$address does not show $GITHUB_REF_NAME yet."; exit 1
+      - name: Create the release
+        working-directory: web
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then exit; fi
+          prerelease=; case "$GITHUB_REF_NAME" in *-*) prerelease=--prerelease;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes $prerelease

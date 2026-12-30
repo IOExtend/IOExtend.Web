@@ -46,6 +46,7 @@ export async function createScratch(prefix, signal) {
 
 export async function disposeScratch(scratch) {
   if (!scratch) return;
+  scratch.reader?.terminate();
   try { if (scratch.directory) await removeScratch(scratch.name); }
   finally { scratch.release?.(); }
 }

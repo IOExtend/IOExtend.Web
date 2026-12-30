@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bufferScratchFile } from './wwwroot/reader-scratch.js';
+import { bufferScratchFile, memoryScratchFile } from './wwwroot/reader-scratch.js';
 
 function backingFile() {
   const bytes = new Uint8Array(32);
@@ -49,6 +49,54 @@ test('buffers random writes and commits the exact contents across partial backin
   assert.deepEqual([...output], [0, 0, 3, 9, 0]);
 });
 
+test('gives the bytes in memory away unwritten, across blocks and after an early part is overwritten', () => {
+  const file = backingFile();
+  const scratch = memoryScratchFile(file, 16, 4);
+  assert.equal(scratch.write(Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9), { at: 1 }), 9);
+  scratch.write(Uint8Array.of(20, 30), { at: 3 });
+  const output = new Uint8Array(12);
+  assert.equal(scratch.read(output, { at: 2 }), 8);
+  assert.deepEqual([...output.subarray(0, 8)], [2, 20, 30, 5, 6, 7, 8, 9]);
+  assert.equal(scratch.read(output, { at: 10 }), 0);
+  const { blocks, blockBytes, size } = scratch.take();
+  assert.equal(blockBytes, 4);
+  assert.deepEqual(blocks.flatMap(block => [...new Uint8Array(block)]).slice(0, size), [0, 1, 2, 20, 30, 5, 6, 7, 8, 9]);
+  assert.equal(file.writes, 0);
+  scratch.close();
+  assert.equal(file.closed, true);
+});
+
+test('writes the bytes to the file past the limit or without memory for another block, and then gives nothing away', t => {
+  for (const reason of ['limit', 'memory']) {
+    const file = backingFile();
+    const scratch = memoryScratchFile(file, reason === 'limit' ? 8 : 100, 4);
+    scratch.write(Uint8Array.of(1, 2, 3, 4, 5, 6), { at: 0 });
+    if (reason === 'memory') t.mock.method(globalThis, 'ArrayBuffer', class { constructor() { throw new RangeError('no memory'); } });
+    // The backing file of this test takes two bytes at a time, and the caller writes the rest.
+    assert.equal(scratch.write(Uint8Array.of(7, 8, 9), { at: 6 }), 2);
+    t.mock.restoreAll();
+    assert.equal(scratch.write(Uint8Array.of(9), { at: 8 }), 1);
+    assert.equal(scratch.take(), undefined);
+    const output = new Uint8Array(9);
+    assert.equal(scratch.read(output, { at: 0 }), 9);
+    assert.deepEqual([...output], [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  }
+});
+
+test('a spill reaches the file through a buffer that was empty until then', t => {
+  const file = backingFile();
+  const scratch = memoryScratchFile(bufferScratchFile(file, { available: 32 }), 100, 4);
+  scratch.write(Uint8Array.of(1, 2, 3, 4), { at: 0 });
+  t.mock.method(globalThis, 'ArrayBuffer', class { constructor() { throw new RangeError('no memory'); } });
+  scratch.write(Uint8Array.of(5, 6), { at: 4 });
+  t.mock.restoreAll();
+  assert.equal(scratch.take(), undefined);
+  scratch.close();
+  const output = new Uint8Array(6);
+  assert.equal(file.read(output, { at: 0 }), 6);
+  assert.deepEqual([...output], [1, 2, 3, 4, 5, 6]);
+});
+
 test('spills to the backing file when the two streams use their shared budget', () => {
   const budget = { available: 4 * 1024 * 1024 + 3 };
   const partitions = backingFile();
@@ -64,6 +112,22 @@ test('spills to the backing file when the two streams use their shared budget', 
   const output = new Uint8Array(5);
   assert.equal(second.read(output, { at: 0 }), 5);
   assert.deepEqual([...output], [0, 0, 2, 3, 4]);
+});
+
+test('grows a large buffer in few steps and keeps what was written', t => {
+  const megabyte = 1024 * 1024;
+  const budget = { available: 512 * megabyte };
+  const scratch = bufferScratchFile(backingFile(), budget);
+  const resize = t.mock.method(ArrayBuffer.prototype, 'resize');
+  for (let at = 0; at < 256; at++) scratch.write(Uint8Array.of(at), { at: (at + 1) * megabyte - 1 });
+  assert.ok(resize.mock.callCount() < 40, `${resize.mock.callCount()} steps`);
+  const output = new Uint8Array(1);
+  for (let at = 0; at < 256; at++) {
+    assert.equal(scratch.read(output, { at: (at + 1) * megabyte - 1 }), 1);
+    assert.equal(output[0], at);
+  }
+  scratch.close();
+  assert.equal(budget.available, 512 * megabyte);
 });
 
 test('truncating and closing discard buffered data and release the budget', () => {

@@ -3,8 +3,9 @@ const regularPage = 64 * 1024;
 
 // Compound streams can alternate between distant sectors. Keep random reads small,
 // then double the window on consecutive misses up to the sequential read limit.
-export function createInputReader(file, reader, largeWindow, onRead, containerBudget = 0) {
-  // The pooled viewer lends its scratch budget only for the initial compound-file walk.
+export function createInputReader(file, reader, largeWindow, onRead, containerBudget = 0, readAhead = null) {
+  // The viewer keeps more of the file until its streams are unpacked: they can lie scattered over the whole file, and
+  // the unpacking follows right after a walk over all of it.
   let cacheBytes = largeWindow && file.size > regularCache ? Math.max(regularCache, containerBudget) : regularCache;
   let pageBytes = cacheBytes > regularCache ? 512 * 1024 : regularPage;
   const limit = largeWindow ? 4 * 1024 * 1024 : regularPage;
@@ -25,19 +26,22 @@ export function createInputReader(file, reader, largeWindow, onRead, containerBu
         break;
       }
     }
+    const ready = readAhead?.take(start, end);
+    if (ready) end = start + ready.length;
     while (cached + end - start > cacheBytes) {
       const oldest = recent.values().next().value;
       recent.delete(oldest);
       for (let at = oldest.start; at < oldest.end; at += pageBytes) pages.delete(at);
       cached -= oldest.bytes.length;
     }
-    const bytes = new Uint8Array(reader.readAsArrayBuffer(file.slice(start, end)));
+    const bytes = ready ?? new Uint8Array(reader.readAsArrayBuffer(file.slice(start, end)));
     if (bytes.length !== end - start) return null;
     const block = { start, end, bytes };
     for (let at = start; at < end; at += pageBytes) pages.set(at, block);
     cached += bytes.length;
     next = end;
     windowBytes = bytes.length;
+    if (ready || windowBytes === limit) readAhead?.schedule(end);
     onRead?.(bytes.length);
     return block;
   }

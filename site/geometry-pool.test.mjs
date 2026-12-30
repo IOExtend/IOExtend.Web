@@ -17,6 +17,9 @@ function fakeWorkers(t, fail = false, deferred = false) {
       } else if ('nameIds' in data) {
         this.nameIds = data.nameIds;
         Atomics.store(this.slot.state, 0, 0);
+      } else if ('recordIds' in data) {
+        this.recordIds = data.recordIds;
+        Atomics.store(this.slot.state, 0, 0);
       } else if (fail) {
         Atomics.store(this.slot.state, 0, -1);
       } else if (deferred) {
@@ -215,6 +218,10 @@ test('the viewer reuses the geometry workers and accepts a four-byte name reply'
   bridge.imports.geometryStop();
   assert.ok(workers.every(worker => !worker.terminated));
   const ids = Uint8Array.of(1, 0, 0, 0);
+  // The records come before the names and leave the workers running.
+  assert.ok(bridge.imports.recordScanConfigure(ids));
+  assert.ok(workers.every(worker => worker.recordIds === ids));
+  assert.deepEqual(bridge.imports.nameCollect(bridge.imports.nameSubmit(2, 1)), Uint8Array.of(42, 0, 0, 0));
   assert.ok(bridge.imports.nameConfigure(ids, true));
   assert.ok(workers.every(worker => worker.nameIds === ids));
   const ticket = bridge.imports.nameSubmit(1, 2);

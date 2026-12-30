@@ -1,3 +1,5 @@
+import { workerGc } from './native-aot-gc.js';
+
 let slot;
 let runtime;
 let runner;
@@ -11,12 +13,13 @@ async function handleMessage(dotnet, data) {
   try {
     if (data.slot) {
       slot = data.slot;
+      globalThis.IOEXTEND_GC_SETTINGS = workerGc;
       const builder = dotnet.withEnvironmentVariable('MONO_GC_PARAMS', 'soft-heap-limit=128m');
       if (data.binary) builder.withResourceLoader(type => type === 'dotnetwasm'
         ? Promise.resolve(new Response(data.binary, { headers: { 'Content-Type': 'application/wasm' } }))
         : null);
       runtime = await builder.create();
-      const exports = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
+      const exports = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName ?? 'IOExtend.Web.dll');
       runner = exports.Program ?? exports.Runner;
       self.postMessage({ ready: true });
       return;
@@ -27,6 +30,9 @@ async function handleMessage(dotnet, data) {
       Atomics.store(state, 0, 0);
     } else if ('nameIds' in data) {
       runner.ConfigureSourceNameWorker(data.nameIds, data.namesAndCaptionsOnly);
+      Atomics.store(state, 0, 0);
+    } else if ('recordIds' in data) {
+      runner.ConfigureSourceRecordWorker(data.recordIds);
       Atomics.store(state, 0, 0);
     } else if (data.scanNames) {
       const names = runner.ScanSourceNames(input.subarray(0, Atomics.load(state, 1)));
