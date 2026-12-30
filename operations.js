@@ -1,4 +1,5 @@
-import { exportFormats, extensionOf } from './formats.js';
+import { distinctDroppedPaths, droppedFiles } from './dropped-files.js';
+import { canView, exportFormats, extensionOf, findModels, isRevit, needsFolder, viewerFormats } from './formats.js';
 import { targetReleases } from './revit-versions.js';
 import { formatNumber, hasTranslation, localize, message, t } from './i18n.js';
 import { createScratch, disposeScratch } from './scratch-directory.js';
@@ -28,6 +29,10 @@ const clearTargetProfile = byId('clear-target-profile');
 const allowDowngradeOmissions = byId('allow-downgrade-omissions');
 const sourceVersion = byId('source-version');
 const chooseFile = byId('choose-operation');
+const folderInput = byId('operation-folder');
+const chooseFolder = byId('choose-operation-folder');
+const modelChoice = byId('operation-model');
+const showTileFiles = byId('show-operation-tile-files');
 const submit = byId('run-operation');
 const cancel = byId('cancel-operation');
 const status = byId('operation-status');
@@ -48,7 +53,7 @@ const optional = byId('optional-formats');
 const tabs = [...document.querySelectorAll('.tools-nav a')];
 const modes = {
   export: {
-    accept: '.rvt,.rfa,.nwc,.nwd',
+    accept: viewerFormats.join(','),
   },
   downgrade: {
     accept: '.rvt,.rfa',
@@ -56,9 +61,12 @@ const modes = {
 };
 const states = Object.fromEntries(Object.keys(modes).map(mode =>
   [mode, { selected: new Set(), results: [], message: '', error: false }]));
-let mode, task, modelFile;
+// `modelSource` is the path of the model and the files chosen with it, `offered` the folder chosen on this page.
+let mode, task, modelFile, modelSource, wantedModel, offered, selection = 0;
 
-const accepts = (mode, file) => file && modes[mode].accept.split(',').includes(extensionOf(file.name));
+const accepts = (mode, file, source) => file && (mode === 'export'
+  ? exportFormats(file.name, source?.faroFolder).length > 0 : !source?.faroFolder && isRevit(file.name));
+const currentFormats = () => modelFile ? exportFormats(modelFile.name, modelSource?.faroFolder) : [];
 export const isModelSelectionLocked = () => Boolean(task);
 
 function formatOption(state, format) {
@@ -84,7 +92,7 @@ function formatOption(state, format) {
 }
 
 function renderFormats(state) {
-  const formats = modelFile ? exportFormats(modelFile.name) : [];
+  const formats = currentFormats();
   const primary = formats.filter(format => !format.optional);
   const additional = formats.filter(format => format.optional);
   byId('formats-empty').hidden = formats.length > 0;
@@ -144,14 +152,15 @@ function clearResults(state) {
 
 function updateControls(state) {
   const running = Boolean(task);
-  chooseFile.disabled = allFormats.disabled = running;
+  chooseFile.disabled = chooseFolder.disabled = modelChoice.disabled = allFormats.disabled = running;
+  showTileFiles.disabled = running;
   targetVersion.disabled = running || mode !== 'downgrade' || !targetReleases(state.version).length;
   drop.classList.toggle('busy', running);
   for (const checkbox of panel.querySelectorAll('input[type=checkbox]')) checkbox.disabled = running;
   targetProfile.disabled = allowDowngradeOmissions.disabled = targetVersion.disabled || !state.target;
   clearTargetProfile.disabled = targetProfile.disabled;
   clearTargetProfile.hidden = !targetProfile.files.length;
-  submit.disabled = running || !accepts(mode, modelFile) ||
+  submit.disabled = running || !accepts(mode, modelFile, modelSource) ||
     (mode === 'export' ? !state.selected.size : !state.target);
   cancel.hidden = task?.mode !== mode || !running;
 }
@@ -167,10 +176,15 @@ function showStatus(state, message, error = false) {
 function showFile() {
   drop.toggleAttribute('data-file', Boolean(modelFile));
   byId('operation-file').textContent = modelFile?.name ?? t('dropHere');
+  // A scan that is a folder has no size of its own.
   byId('operation-accept').textContent = modelFile
-    ? fileSize(modelFile.size)
+    ? modelFile.size ? fileSize(modelFile.size) : ''
     : modes[mode].accept.replaceAll('.', '').toUpperCase().split(',').join(', ');
   chooseFile.textContent = t(modelFile ? 'chooseAnother' : 'chooseFile');
+  chooseFolder.hidden = mode !== 'export';
+  const choosingModel = mode === 'export' && offered && offered.files === modelSource?.files;
+  modelChoice.hidden = !choosingModel || offered.models.length < 2;
+  showTileFiles.hidden = !choosingModel || !offered.withTiles;
 }
 
 function showVersions(state) {
@@ -185,7 +199,7 @@ function showVersions(state) {
 }
 
 async function inspectVersion(state) {
-  if (!accepts('downgrade', modelFile) || state.probe || state.version || state.versionError) return;
+  if (!accepts('downgrade', modelFile, modelSource) || state.probe || state.version || state.versionError) return;
   const controller = new AbortController();
   state.probe = controller;
   showVersions(state);
@@ -296,36 +310,76 @@ function route() {
   renderProgress();
 }
 
-export function selectModelFile(file) {
+export function selectModelFile(file, source) {
   if (task) return;
-  modelFile = file;
-  targetProfile.value = '';
-  allowDowngradeOmissions.checked = false;
-  for (const state of Object.values(states)) {
-    state.probe?.abort();
-    state.probe = state.version = state.versionError = state.target = undefined;
-    state.selected.clear();
-    clearResults(state);
-    showStatus(state, '');
+  wantedModel = undefined;
+  selection++;
+  if (accepts('export', file, source)) {
+    modelFile = file;
+    modelSource = source;
+    targetProfile.value = '';
+    allowDowngradeOmissions.checked = false;
+    for (const state of Object.values(states)) {
+      state.probe?.abort();
+      state.probe = state.version = state.versionError = state.target = undefined;
+      state.selected.clear();
+      clearResults(state);
+      showStatus(state, '');
+    }
+    route();
   }
-  route();
-  document.dispatchEvent(new CustomEvent('model-file-selected', { detail: file }));
+  document.dispatchEvent(new CustomEvent('model-file-selected', { detail: { file, source } }));
 }
 
 function selectFile(file) {
   const state = states[mode];
   if (!state || !file || task) return;
-  if (!accepts(mode, file) || !file.size) {
+  selection++;
+  wantedModel = undefined;
+  if (!(mode === 'export' ? canView(file.name) : accepts(mode, file)) || !file.size) {
     showStatus(state, message(!file.size ? 'emptyFile' : 'badFormat'), true);
+    return;
+  }
+  if (needsFolder(file.name)) {
+    wantedModel = file.name;
+    showStatus(state, message('folderNeeded', { name: file.name }));
+    chooseFolder.focus();
     return;
   }
   selectModelFile(file);
 }
 
+// Takes the first model of a folder and lists the others beside it.
+function selectFiles(files) {
+  if (mode !== 'export' || task) return;
+  selection++;
+  const wanted = wantedModel;
+  const models = findModels(files, { wanted });
+  if (!models.length) {
+    showStatus(states.export, wanted ? message('folderWithout', { name: wanted }) : message('folderEmpty'), true);
+    return;
+  }
+  const expanded = !wanted && models.some(({ file }) => file.name.toLowerCase() === 'tileset.json')
+    ? findModels(files, { includeTiles: true }) : models;
+  offered = { models, files, withTiles: expanded.length > models.length ? expanded : undefined };
+  listOffered();
+  selectOffered(0);
+}
+
+function listOffered() {
+  modelChoice.replaceChildren(...offered.models.map(({ path }, index) => new Option(path, index)));
+}
+
+function selectOffered(index) {
+  const { file, path, faroFolder, loose } = offered.models[index];
+  selectModelFile(file, { path, faroFolder, loose, files: offered.files });
+}
+
 function runWorker(job, data, onProgress) {
   job.signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const entry = job.mode === 'downgrade' ? './downgrade-worker.js' : './export-worker.js';
+    const entry = job.mode === 'downgrade' ? './downgrade-worker.js'
+      : data.files ? './scene-reader.js' : './export-worker.js';
     const worker = new Worker(new URL(entry, import.meta.url), { type: 'module' });
     function finish(callback, value) {
       job.signal.removeEventListener('abort', abort);
@@ -349,6 +403,7 @@ function runWorker(job, data, onProgress) {
         const error = new Error(result.error);
         error.localized = result.localized;
         error.diagnostics = result.diagnostics;
+        error.missingFiles = result.missingFiles;
         finish(reject, error);
       }
       else finish(resolve, result);
@@ -370,7 +425,7 @@ async function start(event) {
   task = job;
   document.dispatchEvent(new Event('operation-statechange'));
   const formats = mode === 'downgrade' ? [{ id: 'downgrade', titleKey: 'revitCopy' }]
-    : exportFormats(modelFile.name).filter(format => state.selected.has(format.id));
+    : currentFormats().filter(format => state.selected.has(format.id));
   job.started = performance.now();
   job.total = formats.length;
   clearResults(state);
@@ -397,7 +452,10 @@ async function start(event) {
     try {
       scratch = await createScratch('ioextend-operation', job.signal);
       if (group.length > 1 && !scratch) return false;
-      const request = {
+      const request = format.tool === 'SceneReader' ? {
+        ...modelSource ?? { path: modelFile.name, files: [{ file: modelFile, path: modelFile.name }] },
+        format: format.id, suffix: format.suffix,
+      } : {
         file: modelFile, format: format.id, target: state.target,
         sceneFormats: group.length > 1 ? group.map(item => item.id) : undefined,
         targetProfile: job.mode === 'downgrade' ? targetProfile.files[0] : undefined,
@@ -420,6 +478,7 @@ async function start(event) {
       const results = result.results ?? [result];
       if (results.length !== group.length)
         throw Object.assign(new Error(), { localized: message('workerResult') });
+      job.missingFiles ||= result.missingFiles;
       for (const [i, item] of results.entries()) {
         if (item.file) {
           state.results.push({ ...item, url: URL.createObjectURL(item.file),
@@ -433,6 +492,8 @@ async function start(event) {
     } catch (error) {
       if (job.signal.aborted) throw error;
       if (group.length > 1 && error.localized?.key === 'operationMemory') return false;
+      job.missingFiles ||= error.missingFiles;
+      job.noGeometry ||= error.localized?.key === 'view.noGeometry';
       for (const item of group)
         state.results.push({ title: item.titleKey, error: error.localized ?? error.message, diagnostics: error.diagnostics });
     } finally {
@@ -453,7 +514,14 @@ async function start(event) {
       index = end;
     }
     const completed = state.results.filter(result => result.file).length;
-    showStatus(state, completed === formats.length ? message('done')
+    // Files chosen one by one can still miss the ones beside them.
+    const wholeFolder = modelSource && !modelSource.loose && modelSource.path.includes('/');
+    // A dataset reader can return no geometry without reporting missing companion files.
+    const askFolder = job.mode === 'export' && (
+      job.missingFiles && (!wholeFolder || extensionOf(modelFile.name) === '.nwl') ||
+      !wholeFolder && !completed && job.noGeometry && needsFolder(modelFile.name));
+    if (askFolder) wantedModel = modelFile.name;
+    showStatus(state, askFolder ? message('view.missingFiles') : completed === formats.length ? message('done')
       : completed ? message('partlyDone', { done: completed, total: formats.length }) : message('failed'), !completed);
   } catch (error) {
     showStatus(state, job.signal.aborted ? message('operationCanceled') : error.localized ?? error.message, !job.signal.aborted);
@@ -470,6 +538,21 @@ async function start(event) {
 
 chooseFile.addEventListener('click', () => input.click());
 input.addEventListener('change', () => { selectFile(input.files[0]); input.value = ''; });
+chooseFolder.addEventListener('click', () => folderInput.click());
+folderInput.addEventListener('change', () => {
+  selectFiles(Array.from(folderInput.files, file => ({ file, path: file.webkitRelativePath })));
+  folderInput.value = '';
+});
+modelChoice.addEventListener('change', () => selectOffered(modelChoice.value));
+showTileFiles.addEventListener('click', () => {
+  if (task || !offered?.withTiles || offered.files !== modelSource?.files) return;
+  offered.models = offered.withTiles;
+  offered.withTiles = undefined;
+  listOffered();
+  modelChoice.selectedIndex = offered.models.findIndex(({ path }) => path === modelSource.path);
+  showFile();
+  modelChoice.focus();
+});
 targetVersion.addEventListener('change', () => {
   const state = states.downgrade;
   state.target = Number(targetVersion.value);
@@ -491,7 +574,7 @@ byId('operation-form').addEventListener('submit', start);
 cancel.addEventListener('click', () => task?.controller.abort());
 allFormats.addEventListener('click', () => {
   const state = states.export;
-  for (const format of exportFormats(modelFile.name).filter(format => !format.optional)) state.selected.add(format.id);
+  for (const format of currentFormats().filter(format => !format.optional)) state.selected.add(format.id);
   renderFormats(state);
   updateControls(state);
 });
@@ -502,8 +585,18 @@ for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
     if (type === 'dragover') event.dataTransfer.dropEffect = task ? 'none' : 'copy';
     drop.classList.toggle('dragging', !task && (type === 'dragenter' || type === 'dragover'));
     if (type !== 'drop' || task) return;
-    if (event.dataTransfer.files.length === 1) selectFile(event.dataTransfer.files[0]);
-    else showStatus(states[mode], message('oneFile'), true);
+    const state = states[mode];
+    const current = ++selection;
+    const isCurrent = () => !task && states[mode] === state && current === selection;
+    droppedFiles(event.dataTransfer).then(files => {
+      // Another file may have been chosen while the folder was being listed.
+      if (!isCurrent()) return;
+      if (files.length === 1 && !files[0].path.includes('/')) selectFile(files[0].file);
+      else if (mode === 'export') selectFiles(distinctDroppedPaths(files));
+      else showStatus(state, message('oneFile'), true);
+    }, error => {
+      if (isCurrent()) showStatus(state, error.message, true);
+    });
   });
 }
 window.addEventListener('hashchange', route);

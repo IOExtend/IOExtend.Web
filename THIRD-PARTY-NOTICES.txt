@@ -381,3 +381,229 @@ These test schemas retain their upstream license separately from NwcIO's MIT lic
 - NwcIO is an independent project and is not affiliated with, endorsed by, or sponsored by Autodesk, Inc.
 - The Autodesk Navisworks binary file formats (`.nwc`, `.nwd`, `.nwf`) are parsed by analyzing file structures solely for the purpose of software interoperability.
 - No Autodesk code, headers, SDKs, or binaries are included or required.
+
+
+================ DwgIO ================
+
+MIT License
+
+Copyright (c) 2026 IOExtend
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+# Third-party notices
+
+DwgIO has no third-party runtime dependencies. It uses only the .NET runtime libraries (MIT, copyright (c) .NET
+Foundation and Contributors).
+
+Development and build-time packages (xunit, xunit.runner.visualstudio, Microsoft.NET.Test.Sdk, Microsoft.SourceLink.GitHub)
+are not part of the published packages.
+
+Autodesk, AutoCAD and DWG are registered trademarks or trademarks of Autodesk, Inc. DwgIO is not affiliated with,
+endorsed by or sponsored by Autodesk.
+
+
+================ IfcIO ================
+
+﻿MIT License
+
+Copyright (c) 2026 IfcIO contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+# Third-party notices
+
+IfcIO is a 100% pure managed .NET implementation developed clean-room for open BIM interoperability.
+
+## Dependencies
+
+The library `IfcIO` has zero third-party dependencies and relies solely on the standard .NET runtime (`net8.0` and `net10.0`).
+
+| Component | Use | License |
+|---|---|---|
+| .NET Runtime Libraries | Base class library, string parsing, STEP serialization | MIT, copyright (c) .NET Foundation and Contributors |
+
+Development and build-time packages (xunit, Microsoft.NET.Test.Sdk) are not part of the published packages.
+
+## Trademarks & Standards Statement
+
+- buildingSMART, IFC, and BIM Collaboration Format (BCF) are registered trademarks or standards of buildingSMART International Ltd.
+- ISO 10303-21 is an international standard published by the International Organization for Standardization (ISO).
+- IfcIO is an independent implementation of the ISO 10303-21 STEP physical file format and buildingSMART IFC schemas (IFC2x3 and IFC4) for open AEC data exchange.
+- No proprietary code, vendor SDKs, or native binaries are included or required.
+
+
+================ PclIO ================
+
+MIT License
+
+Copyright (c) 2026 mahach666
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+# Third-party notices
+
+The PclIO engine has no third-party runtime components: the `PclIO` package depends on no other package, and no third-party source code or binaries are included. The Zstandard and Snappy decoders it needs are its own code, written from the public format specifications (RFC 8878 for Zstandard, including its XXH64 content checksum, and the Snappy format description).
+
+The `PclIO.Scene` adapter depends on [IOScene](https://github.com/IOExtend/IOScene), the neutral scene model of the IOExtend ecosystem, released under the same MIT license by the same author. It is a first-party package, not a third-party component; the command line tool carries it through the adapter.
+
+Development and build-time packages (xunit, xunit.runner.visualstudio, Microsoft.NET.Test.Sdk, Microsoft.SourceLink.GitHub,
+and ZstdSharp.Port, a test-only benchmark reference for the Zstandard decoder) are not part of the published packages.
+
+ASTM E57, ASPRS LAS, Zstandard, Snappy and the compound file (OLE2) container are names of file formats and standards. They are used only to say which formats PclIO reads or writes.
+
+Autodesk and ReCap are trademarks of Autodesk, Inc. Leica and Leica Geosystems, FARO, EdgeWise, PointCab and PinPoint are trademarks of their respective holders. PclIO is not affiliated with, endorsed by or sponsored by Autodesk, Leica Geosystems, FARO, ClearEdge3D, PointCab or any other vendor named in this repository. The names are used only to say which file formats PclIO reads. No vendor code or binaries are included.
+
+
+================ PlaIO ================
+
+MIT License
+
+Copyright (c) 2026 mahach666
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+# Third-party notices
+
+The PlaIO library and the `plaio` command line tool contain no third-party components and have no package
+dependencies. They use only the .NET runtime libraries.
+
+Development and build-time packages (xunit, xunit.runner.visualstudio, Microsoft.NET.Test.Sdk,
+Microsoft.SourceLink.GitHub) are not part of the published packages.
+
+Graphisoft, Archicad and BIMx are trademarks of Graphisoft SE. PlaIO is not affiliated with, endorsed by or sponsored by
+Graphisoft.
+
+
+================ TdbIO ================
+
+MIT License
+
+Copyright (c) 2026 mahach666
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+# Third-party notices
+
+The TdbIO engine library uses the .NET runtime libraries. TdbIO.Scene uses IOScene,
+[Clipper2](https://www.nuget.org/packages/Clipper2/2.0.0), and
+[LibTessDotNet](https://www.nuget.org/packages/LibTessDotNet/1.1.15). The `tdbio` command uses TdbIO.Scene and IOViewer.
+
+Clipper2 is copyright © 2010–2025 Angus Johnson and distributed under the
+[Boost Software License 1.0](https://www.boost.org/LICENSE_1_0.txt).
+
+LibTessDotNet includes work copyright © 2011 Silicon Graphics, Inc. under the
+[SGI Free Software License B 2.0](https://github.com/speps/LibTessDotNet/blob/master/LICENSE.txt).
+
+Development and build-time packages (xunit, xunit.runner.visualstudio, Microsoft.NET.Test.Sdk,
+Microsoft.SourceLink.GitHub) are not part of the published packages.
+
+Tekla Structures is a trademark of Trimble Inc. (or its affiliates). TdbIO is not affiliated with, endorsed by or
+sponsored by Trimble.
+
+
+================ Clipper2 ================
+
+Boost Software License - Version 1.0 - August 17th, 2003
+
+Permission is hereby granted, free of charge, to any person or organization
+obtaining a copy of the software and accompanying documentation covered by
+this license (the "Software") to use, reproduce, display, distribute,
+execute, and transmit the Software, and to prepare derivative works of the
+Software, and to permit third-parties to whom the Software is furnished to
+do so, all subject to the following:
+
+The copyright notices in the Software and this entire statement, including
+the above license grant, this restriction and the following disclaimer,
+must be included in all copies of the Software, in whole or in part, and
+all derivative works of the Software, unless such copies or derivative
+works are solely in the form of machine-executable object code generated by
+a source language processor.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT
+SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
+FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
