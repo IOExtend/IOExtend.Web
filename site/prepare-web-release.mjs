@@ -18,6 +18,7 @@ const template = await readFile(new URL('./wwwroot/index.html', import.meta.url)
 const entries = [
   'site.css', 'operations.css', 'site.js', 'operations.js', 'i18n.js', 'locale.js', 'translations.js',
   'formats.js', 'reader.js', 'reader-host.js', 'reader-profile.js', 'input-reader.js', 'reader-scratch.js', 'relaxed-gc.js', 'viewer-theme.js',
+  'viewer-page.js', 'dropped-files.js', 'scene-reader.js', 'mount-files.js',
   'partition-inflate.js', 'partition-inflate-worker.js',
   'export-worker.js', 'downgrade-worker.js', 'operation-worker.js', 'operation-result-storage.js', 'scratch-directory.js',
   'revit-versions.js', ...downgradeProfiles.map(year => `profiles/${year}.rvt`),
@@ -72,6 +73,7 @@ if (optional[1]) {
 const runtimeImports = {
   'reader.js': './_framework/dotnet.js',
   'export-worker.js': './model-export/_framework/dotnet.js',
+  'scene-reader.js': './scene-reader/_framework/dotnet.js',
   ...(withGeometryPool ? {
     'geometry-decoder.js': './model-export/_framework/dotnet.js',
     'geometry-reader-decoder.js': './_framework/dotnet.js',
@@ -149,6 +151,7 @@ async function readReaderModules(ui) {
   const dependencies = ['reader-host.js', 'reader-profile.js', 'viewer-theme.js'];
   if (parallelProfile.test(await readFile(join(ui, 'reader-profile.js'), 'utf8'))) dependencies.push('reader-decoders.js');
   if (reader.includes("from './input-reader.js'")) dependencies.push('input-reader.js');
+  if (reader.includes("from './viewer-page.js'")) dependencies.push('viewer-page.js');
   if (reader.includes("from './reader-scratch.js'")) dependencies.push('reader-scratch.js');
   if (reader.includes("from './relaxed-gc.js'")) dependencies.push('relaxed-gc.js');
   if (reader.includes("import('./partition-inflate.js')"))

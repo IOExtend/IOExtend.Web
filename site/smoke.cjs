@@ -89,8 +89,8 @@ async function drop(target, files) {
     });
 
     assert(await progress.isHidden(), 'Progress is hidden before opening a file');
-    await drop(page, [{ name: 'unsupported.ifc', bytes: 'AQ==' }]);
-    await status.getByText('Выберите файл RVT, RFA или NWC.').waitFor();
+    await drop(page, [{ name: 'unsupported.txt', bytes: 'AQ==' }]);
+    await status.getByText('Выберите файл поддерживаемого формата.').waitFor();
     await drop(page, [{ name: 'empty.rvt', bytes: '' }]);
     await status.getByText('Размер файла', { exact: false }).waitFor();
     await drop(page, [{ name: 'invalid.rvt', bytes: 'AQID' }]);
@@ -234,8 +234,8 @@ async function drop(target, files) {
     await page.locator('#model-name').getByText(basename(rvtPath), { exact: true }).waitFor();
     assert(await loadedViewer.evaluate(node => node === document.getElementById('viewer')));
     const loadedFrame = await loadedViewer.contentFrame();
-    await drop(loadedFrame, [{ name: 'unsupported.ifc', bytes: 'AQ==' }]);
-    await status.getByText('Выберите файл RVT, RFA или NWC.').waitFor();
+    await drop(loadedFrame, [{ name: 'unsupported.txt', bytes: 'AQ==' }]);
+    await status.getByText('Выберите файл поддерживаемого формата.').waitFor();
     const bytes = (await readFile(nwcPath)).toString('base64');
     await drop(loadedFrame, [{ name: 'replacement.nwc', bytes }]);
     await page.locator('#model-name').getByText('replacement.nwc').waitFor({ timeout: 60000 });
@@ -469,8 +469,8 @@ async function drop(target, files) {
 
     for (const [width, height] of [[320, 256], [1366, 480]]) {
       await page.setViewportSize({ width, height });
-      await drop(portraitFrame, [{ name: 'unsupported.ifc', bytes: 'AQ==' }]);
-      await status.getByText('Выберите файл RVT, RFA или NWC.').waitFor();
+      await drop(portraitFrame, [{ name: 'unsupported.txt', bytes: 'AQ==' }]);
+      await status.getByText('Выберите файл поддерживаемого формата.').waitFor();
       await assertStatusCard(`A status message at ${width}x${height}`);
     }
 

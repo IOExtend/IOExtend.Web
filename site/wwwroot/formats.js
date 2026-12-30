@@ -60,3 +60,81 @@ export function exportFormats(name) {
 export function isRevit(name) {
   return ['.rvt', '.rfa'].includes(extensionOf(name));
 }
+
+// The start screen in index.html lists the same formats.
+export const viewerFormats = [
+  '.rvt', '.rfa', '.nwc', '.nwd', '.nwf', '.ifc', '.ifczip', '.dwg', '.db1', '.pln', '.pla',
+  '.rcp', '.rcs', '.e57', '.las', '.laz', '.pcd', '.ply', '.pts', '.ptx', '.ptg', '.xyz', '.csv', '.lgs', '.lgsx',
+  '.fls', '.srf', '.smf', '.c3db', '.sbf', '.pnts', '.bin', '.glb', '.obj', '.json',
+];
+// These files only point at the data beside them.
+const folderFormats = new Set(['.nwf', '.rcp', '.srf', '.smf', '.c3db', '.sbf']);
+const datasetFiles = new Set(['cloud.js', 'metadata.json', 'ept.json', 'tileset.json']);
+// Project folders hold such files for other purposes too.
+const commonFormats = new Set(['.json', '.csv', '.bin']);
+
+const nameOf = path => path.slice(path.lastIndexOf('/') + 1);
+const folderOf = path => path.slice(0, path.lastIndexOf('/') + 1);
+
+function isCompanion(path, project, includeTiles) {
+  const folder = folderOf(project);
+  if (!path.startsWith(folder)) return false;
+  const relative = path.slice(folder.length);
+  const extension = extensionOf(path);
+  switch (nameOf(project)) {
+    case 'tileset.json': return !includeTiles && (extension === '.pnts' || extension === '.glb');
+    case 'ept.json': return /^ept-(data|hierarchy|sources)\//.test(relative);
+    case 'cloud.js': return extension === '.bin';
+    case 'metadata.json': return relative === 'octree.bin' || relative === 'hierarchy.bin';
+  }
+  switch (extensionOf(project)) {
+    case '.nwf': return extension === '.nwc' || extension === '.nwd';
+    case '.rcp': return extension === '.rcs';
+    case '.srf':
+    case '.smf': return path.startsWith(`${project}.data/`);
+    case '.db1': return ['.ifc', '.ifczip', '.dwg'].includes(extension);
+    case '.fls': return path.startsWith(`${project}/`);
+    default: return false;
+  }
+}
+
+export const canView = name => viewerFormats.includes(extensionOf(name)) || datasetFiles.has(name.toLowerCase());
+export const needsFolder = name => folderFormats.has(extensionOf(name)) || datasetFiles.has(name.toLowerCase());
+export const usesMainReader = name => isRevit(name) || extensionOf(name) === '.nwc';
+
+/** Finds what to open among `{ file, path }` items: the projects that join other files and the models beside them, or else every model. */
+export function findModels(items, { includeTiles = false } = {}) {
+  const paths = new Set(items.map(({ path }) => path.toLowerCase()));
+  // Tekla keeps a profile library beside every model.
+  const isTekla = path => extensionOf(path) === '.db1' && nameOf(path).toLowerCase() !== 'xslib.db1';
+  const datasets = items.filter(({ path }) => {
+    const name = nameOf(path).toLowerCase();
+    return isTekla(path) || datasetFiles.has(name) && (name !== 'metadata.json' || paths.has(folderOf(path).toLowerCase() + 'octree.bin'));
+  });
+  // Nested tilesets can be dependencies or independent models. Keep the default list on the roots.
+  const roots = datasets.filter(({ path }) => {
+    const name = nameOf(path).toLowerCase();
+    return (name === 'tileset.json' ? includeTiles : !isTekla(path)) || !datasets.some(other =>
+      name === nameOf(other.path).toLowerCase() &&
+      folderOf(path) !== folderOf(other.path) && path.startsWith(folderOf(other.path)));
+  });
+  // A FARO scan is a folder, so its own path is opened.
+  const scans = items.map(({ path }) => path.match(/^(.+)\/Scans\/1\/Params$/i)?.[1]).filter(Boolean)
+    .map(path => ({ file: new File([], nameOf(path)), path }));
+  // PinPoint keeps earlier versions of a project in its data folder.
+  const joined = items.filter(({ path }) => folderFormats.has(extensionOf(path)) && !/\.s[mr]f\.data\//i.test(path));
+  const projects = [...joined, ...roots, ...scans];
+  const models = items.filter(({ path }) => canView(nameOf(path)));
+  if (projects.length) {
+    const projectPaths = projects.map(({ path }) => path.toLowerCase());
+    const manifests = new Set([...joined, ...datasets, ...scans].map(({ path }) => path));
+    return [...projects, ...models.filter(({ path }) => {
+      const lower = path.toLowerCase();
+      return !manifests.has(path) && nameOf(lower) !== 'xslib.db1' && !/\.s[mr]f\.data\//.test(lower)
+        && !projectPaths.some(project => isCompanion(lower, project, includeTiles));
+    })];
+  }
+
+  const own = models.filter(({ path }) => !commonFormats.has(extensionOf(path)));
+  return own.length ? own : models;
+}
