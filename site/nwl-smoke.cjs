@@ -19,6 +19,9 @@ assert(url && oneMesh && twoMeshes,
       ['ambiguous', 'C:\\old\\model.nwc', selected, 0, true],
       ['drive root with parent segment', 'C:\\..\\model.nwc', selected, 0, true],
       ['stale drive with a unique cache', 'C:\\..\\model.nwc', { 'sub/model.nwc': twoMeshes }, 2, false],
+      ['drive-relative cache', 'C:model.nwc', { 'sub/model.nwc': twoMeshes }, 2, false],
+      ['drive-relative native source', 'C:model.rvt', { 'sub/model.nwc': twoMeshes }, 2, false],
+      ['drive-relative ambiguous cache ignores local spelling', 'C:sub/model.nwc', selected, 0, true],
       ['stale UNC with ambiguous caches', '\\\\server\\share\\model.nwc', selected, 0, true],
       ['stale UNC with a unique cache', '\\\\server\\share\\model.nwc', { 'sub/model.nwc': twoMeshes }, 2, false],
       ['explicit', 'sub\\model.nwc', selected, 2, false],
@@ -33,6 +36,12 @@ assert(url && oneMesh && twoMeshes,
       ['selected native source pins its cache folder', 'sub/model.rvt', { 'sub/model.rvt': null, 'model.nwc': oneMesh }, 0, true],
       ['unsupported entry is not a missing cache', 'notes.txt', { 'notes.txt': null }, 0, false],
       ['native cache unreadable', 'sub/model.rvt', { 'sub/model.rvt': null, 'sub/model.nwc': null }, 0, false],
+      ['only an unreadable orphan cache', 'sub/model.rvt', { 'sub/model.nwc': null }, 0, false],
+      ['valid model and unreadable orphan cache', 'valid.nwc\nsub/model.rvt', { 'valid.nwc': oneMesh, 'sub/model.nwc': null }, 1, false],
+      ['unreadable orphan cache and independent missing entry', 'valid.nwc\nsub/model.rvt\nabsent.nwc',
+        { 'valid.nwc': oneMesh, 'sub/model.nwc': null }, 1, true],
+      ['unreadable orphan cache and missing selected native cache', 'valid.nwc\nsub/model.rvt\nother.rvt',
+        { 'valid.nwc': oneMesh, 'sub/model.nwc': null, 'other.rvt': null }, 1, true],
       ['missing', 'sub/absent.nwc', selected, 0, true],
       ['partial', 'model.nwc\nsub/absent.nwc', selected, 1, true],
     ];
@@ -125,6 +134,33 @@ assert(url && oneMesh && twoMeshes,
         assert.equal(result.opened, instances > 0, result.error);
         assert.equal(result.missingFiles, missing);
         assert.equal(scene?.instances ?? 0, instances);
+        console.log(`${label}: passed`);
+      } catch (error) {
+        failures.push(error);
+        console.error(`${label}: ${error.message}`);
+      }
+    }
+    for (const [label, lists, caches, choice, instances, missing] of [
+      ['loose duplicate caches, one mesh first', ['1/model.nwc'], [['model.nwc', 0], ['model.nwc', 1]], 'all.nwl', 0, true],
+      ['loose duplicate caches, two meshes first', ['1/model.nwc'], [['model.nwc', 1], ['model.nwc', 0]], 'all.nwl', 0, true],
+      ['numbered list choice uses the loose drop root', ['model.nwc', 'MODEL.NWC'],
+        [['model.nwc', 0], ['MODEL.NWC', 1]], '2/all.nwl', 2, false],
+    ]) {
+      scene = undefined;
+      try {
+        await page.reload();
+        await page.evaluate(({ lists, caches, bytes }) => {
+          const transfer = new DataTransfer();
+          for (const entries of lists) transfer.items.add(new File([entries], 'all.nwl'));
+          for (const [name, index] of caches) transfer.items.add(new File([Uint8Array.from(bytes[index])], name));
+          window.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, cancelable: true }));
+        }, { lists, caches, bytes });
+        await page.locator('#status-model').selectOption({ label: choice });
+        await page.locator('#status-models button[type="submit"]').click();
+        await page.waitForFunction(() => !document.querySelector('#viewer').hidden ||
+          document.querySelector('#status').textContent.startsWith('Could not open'), {}, { timeout: 20_000 });
+        assert.equal(scene?.instances ?? 0, instances, `${label}: scene instances`);
+        assert.equal(await page.locator('#status-folder').isVisible(), missing, `${label}: folder action`);
         console.log(`${label}: passed`);
       } catch (error) {
         failures.push(error);

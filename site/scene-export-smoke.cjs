@@ -86,6 +86,14 @@ const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applica
         results[key + 'AmbiguousDirectory'] = await nwl('SUB/model.nwc', [upper, other, moved], format);
         results[key + 'ExactDirectory'] = await nwl('Sub/MODEL.NWC', [upper, sub], format);
         results[key + 'MissingCache'] = await nwl('model.rvt', [item('p/model.rvt', 'native source')], format);
+        for (const [index, order] of [[one, two], [two, one]].entries()) {
+          const { distinctDroppedPaths } = await import('./dropped-files.js');
+          const caches = order.map(bytes => item('model.nwc', Uint8Array.from(bytes)));
+          results[key + 'Loose' + index] = await run('site.nwl',
+            distinctDroppedPaths([item('site.nwl', '1/model.nwc'), ...caches]), format);
+        }
+        results[key + 'RealNumbered'] = await nwl('1/model.nwc',
+          [first, item('p/1/model.nwc', Uint8Array.from(two))], format);
       }
       for (const format of ['ifc', 'ifc4']) {
         results[format + 'Lines'] = await nwl('line.nwc', [lineCache], format);
@@ -128,7 +136,7 @@ const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applica
       assert.equal(results[format + 'Partial'].missingFiles, true);
     });
     for (const format of ['view', 'obj', 'ifc', 'ifc4']) check(`NWL directory lookup in ${format}`, () => {
-      for (const suffix of ['AmbiguousDirectory', 'MissingCache']) {
+      for (const suffix of ['AmbiguousDirectory', 'MissingCache', 'Loose0', 'Loose1']) {
         const result = results[format + suffix];
         assert.equal(result.localized?.key, 'view.missingFiles', `${suffix}: ${result.error ?? 'opened'}`);
         assert.equal(result.missingFiles, true, suffix);
@@ -137,7 +145,14 @@ const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applica
       const exact = results[format + 'ExactDirectory'];
       assert(exact.text, JSON.stringify(exact));
       assert.equal(exact.missingFiles, false);
-      if (format !== 'view') assert.equal(records(exact, format === 'obj' ? /^f /gm : /^#\d+=IFCPRODUCTDEFINITIONSHAPE\(/gm), 1);
+      const numbered = results[format + 'RealNumbered'];
+      assert(numbered.text, JSON.stringify(numbered));
+      assert.equal(numbered.missingFiles, false);
+      if (format !== 'view') {
+        const pattern = format === 'obj' ? /^f /gm : /^#\d+=IFCPRODUCTDEFINITIONSHAPE\(/gm;
+        assert.equal(records(exact, pattern), 1);
+        assert.equal(records(numbered, pattern), 2);
+      }
     });
     for (const [format, schema] of [['ifc', 'IFC2X3'], ['ifc4', 'IFC4']]) check(`geometric ${schema} output`, () => {
       assert.equal(records(results.lineObj, /^l /gm), 2);

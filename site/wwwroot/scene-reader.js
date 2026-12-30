@@ -35,13 +35,16 @@ self.onmessage = async ({ data: { files, path, faroFolder = false, format, suffi
       const percent = files.length === 1 ? Math.min(90, 5 + Math.floor(85 * total / size)) : 5;
       self.postMessage({ progress: { percent, key: 'view.checkBytes', completed: total / (1024 * 1024), phase: 'decode', bytesRead: total } });
     }, ['.nwf', '.dwg'].includes(extension));
+    const syntheticPaths = new Set(files.filter(item => item.loose).map(item => `${root}/${item.path}`));
     setModuleImports('scene', {
-      canonicalInputFile(path) {
+      canonicalInputFile(path, allowSynthetic) {
         if (!path.startsWith(`${root}/`)) return null;
         try {
           // Use each directory's mount lookup, then return the spelling of the node we actually found.
           const { node } = fs.lookupPath(path);
-          return node && fs.isFile(node.mode) ? fs.getPath(node) : null;
+          if (!node || !fs.isFile(node.mode)) return null;
+          const actual = fs.getPath(node);
+          return allowSynthetic || !syntheticPaths.has(actual) ? actual : null;
         } catch (error) {
           if (error.errno !== 44 && error.errno !== 54) throw error; // ENOENT or ENOTDIR
           return null;
