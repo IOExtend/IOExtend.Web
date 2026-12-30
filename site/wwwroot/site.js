@@ -366,6 +366,15 @@ async function openFile({ file, source }) {
 
   try {
     let scratchDirectory, result, frame;
+    // The reader of the shown model may still write its properties, and two readers need twice the memory.
+    // Its properties job is stopped before either reader starts and the shown geometry stays. The job settles at once.
+    const { signal } = open.controller;
+    displayedScratch?.stopProperties?.();
+    await Promise.race([
+      displayedScratch?.properties?.catch(() => {}),
+      new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })),
+    ]);
+    signal.throwIfAborted();
     if (canUseFastReader(file)) {
       try {
         const fastResult = await runWorker(open, fastReader, { file }, readerStartupTimeout, fastOpenIdleTimeout);
@@ -382,17 +391,6 @@ async function openFile({ file, source }) {
         openingMeter.value = 0;
         showProgress(open, { percent: 0, key: 'loadKernel' });
       }
-    }
-    if (!result) {
-      // The reader of the shown model may still write its properties, and two readers need twice the memory.
-      // Its properties job is stopped now and the shown geometry stays. The job settles at once, so the next reader can start.
-      const { signal } = open.controller;
-      displayedScratch?.stopProperties?.();
-      await Promise.race([
-        displayedScratch?.properties?.catch(() => {}),
-        new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })),
-      ]);
-      signal.throwIfAborted();
     }
     if (!mainReader)
       result = await runWorker(open, './scene-reader.js', source ?? { path: file.name, files: [{ file, path: file.name }] },
