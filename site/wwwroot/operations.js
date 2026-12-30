@@ -1,4 +1,4 @@
-import { droppedFiles } from './dropped-files.js';
+import { distinctDroppedPaths, droppedFiles } from './dropped-files.js';
 import { canView, exportFormats, extensionOf, findModels, isRevit, needsFolder, viewerFormats } from './formats.js';
 import { targetReleases } from './revit-versions.js';
 import { formatNumber, hasTranslation, localize, message, t } from './i18n.js';
@@ -359,8 +359,8 @@ function selectFiles(files) {
 }
 
 function selectOffered(index) {
-  const { file, path, faroFolder } = offered.models[index];
-  selectModelFile(file, { path, faroFolder, files: offered.files });
+  const { file, path, faroFolder, loose } = offered.models[index];
+  selectModelFile(file, { path, faroFolder, loose, files: offered.files });
 }
 
 function runWorker(job, data, onProgress) {
@@ -502,7 +502,8 @@ async function start(event) {
     }
     const completed = state.results.filter(result => result.file).length;
     // Files chosen one by one can still miss the ones beside them.
-    const askFolder = job.missingFiles && (!modelSource?.path.includes('/') || extensionOf(modelFile.name) === '.nwl');
+    const wholeFolder = modelSource && !modelSource.loose && modelSource.path.includes('/');
+    const askFolder = job.missingFiles && (!wholeFolder || extensionOf(modelFile.name) === '.nwl');
     if (askFolder) wantedModel = modelFile.name;
     showStatus(state, askFolder ? message('view.missingFiles') : completed === formats.length ? message('done')
       : completed ? message('partlyDone', { done: completed, total: formats.length }) : message('failed'), !completed);
@@ -565,7 +566,7 @@ for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
       // Another file may have been chosen while the folder was being listed.
       if (states[mode] !== state || current !== drops) return;
       if (files.length === 1 && !files[0].path.includes('/')) selectFile(files[0].file);
-      else if (mode === 'export') selectFiles(files);
+      else if (mode === 'export') selectFiles(distinctDroppedPaths(files));
       else showStatus(state, message('oneFile'), true);
     }, error => showStatus(state, error.message, true));
   });

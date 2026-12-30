@@ -170,6 +170,31 @@ const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applica
     check('folder retry selects the requested model', () => assert.equal(chosen, 'wanted.nwl'));
 
     await page.reload();
+    await page.evaluate(() => {
+      const files = new DataTransfer();
+      for (const x of [11, 21]) files.items.add(new File([
+        `ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n${x} 2 3\n`,
+      ], 'cloud.ply'));
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer: files, cancelable: true }));
+    });
+    const choices = page.locator('#operation-model');
+    await choices.waitFor();
+    const exported = [];
+    for (const index of ['0', '1']) {
+      await choices.selectOption(index);
+      await page.locator('#format-list input[value=xyz]').check();
+      await page.locator('#run-operation').click();
+      const result = page.locator('#operation-downloads a, #operation-downloads [data-error]').first();
+      await result.waitFor();
+      if (await result.evaluate(node => node.tagName === 'A')) {
+        const downloading = page.waitForEvent('download');
+        await result.click();
+        exported.push((await readFile(await (await downloading).path(), 'utf8')).trim().split(/\s+/).map(Number));
+      } else exported.push(await result.textContent());
+    }
+    check('same-named dropped files export their own points', () => assert.deepEqual(exported, [[11, 2, 3], [21, 2, 3]]));
+
+    await page.reload();
     await pick('#operation-folder', [
       ['folder/Scan/Scans/1/Params', 'NumRows=1 NumCols=2 RowStartAngle=0 RowEndAngle=1 ColEndAngle=1'],
       ['folder/Scan/Scans/1/ScanDataStream0', [100, 0, 30, 0, 200, 0, 40, 0]],
