@@ -63,15 +63,15 @@ export function isRevit(name) {
 
 // The start screen in index.html lists the same formats.
 export const viewerFormats = [
-  '.rvt', '.rfa', '.nwc', '.nwd', '.nwf', '.ifc', '.ifczip', '.dwg', '.db1', '.pln', '.pla',
-  '.rcp', '.rcs', '.e57', '.las', '.laz', '.pcd', '.ply', '.pts', '.ptx', '.ptg', '.xyz', '.csv', '.lgs', '.lgsx',
+  '.rvt', '.rfa', '.nwc', '.nwd', '.nwf', '.nwl', '.ifc', '.ifczip', '.dwg', '.db1', '.pln', '.pla', '.bpn',
+  '.rcp', '.rcs', '.e57', '.las', '.laz', '.pcd', '.ply', '.pts', '.ptx', '.ptg', '.xyz', '.asc', '.csv', '.lgs', '.lgsx',
   '.fls', '.srf', '.smf', '.c3db', '.sbf', '.pnts', '.bin', '.glb', '.obj', '.json',
 ];
 // These files only point at the data beside them.
-const folderFormats = new Set(['.nwf', '.rcp', '.srf', '.smf', '.c3db', '.sbf']);
+const folderFormats = new Set(['.nwf', '.nwl', '.rcp', '.srf', '.smf', '.c3db', '.sbf']);
 const datasetFiles = new Set(['cloud.js', 'metadata.json', 'ept.json', 'tileset.json']);
 // Project folders hold such files for other purposes too.
-const commonFormats = new Set(['.json', '.csv', '.bin']);
+const commonFormats = new Set(['.json', '.csv', '.asc', '.bin']);
 
 const nameOf = path => path.slice(path.lastIndexOf('/') + 1);
 const folderOf = path => path.slice(0, path.lastIndexOf('/') + 1);
@@ -124,13 +124,18 @@ export function findModels(items, { includeTiles = false } = {}) {
   // PinPoint keeps earlier versions of a project in its data folder.
   const joined = items.filter(({ path }) => folderFormats.has(extensionOf(path)) && !/\.s[mr]f\.data\//i.test(path));
   const projects = [...joined, ...roots, ...scans];
-  const models = items.filter(({ path }) => canView(nameOf(path)));
+  const models = items.filter(({ path }) => {
+    const lower = path.toLowerCase();
+    // A BPN remains a model unless its PLN is selected in the same directory.
+    return canView(nameOf(path)) && !(lower.endsWith('.bpn') && paths.has(lower.slice(0, -4) + '.pln'));
+  });
   if (projects.length) {
     const projectPaths = projects.map(({ path }) => path.toLowerCase());
     const manifests = new Set([...joined, ...datasets, ...scans].map(({ path }) => path));
     return [...projects, ...models.filter(({ path }) => {
       const lower = path.toLowerCase();
       return !manifests.has(path) && nameOf(lower) !== 'xslib.db1' && !/\.s[mr]f\.data\//.test(lower)
+        && extensionOf(lower) !== '.asc'
         && !projectPaths.some(project => isCompanion(lower, project, includeTiles));
     })];
   }

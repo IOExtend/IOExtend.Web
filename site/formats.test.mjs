@@ -21,7 +21,7 @@ test('Revit models and Navisworks caches keep their own reader', () => {
 });
 
 test('files that only point at other files need a folder', () => {
-  assert.deepEqual(['a.NWF', 'a.rcp', 'Cloud.js', 'tileset.json'].map(needsFolder), [true, true, true, true]);
+  assert.deepEqual(['a.NWF', 'a.nwl', 'a.rcp', 'Cloud.js', 'tileset.json'].map(needsFolder), [true, true, true, true, true]);
   assert.deepEqual(['a.nwd', 'a.dwg', 'a.db1', 'scene.json'].map(needsFolder), [false, false, false, false]);
 });
 
@@ -56,5 +56,22 @@ test('files of other programs do not hide the model', () => {
   assert.deepEqual(open('m/house.ifc', 'm/metadata.json', 'm/parts.csv'), ['m/house.ifc']);
   assert.deepEqual(open('c/metadata.json', 'c/octree.bin', 'c/hierarchy.bin'), ['c/metadata.json']);
   assert.deepEqual(open('c/scene.json'), ['c/scene.json']);
+  assert.deepEqual(open('a/house.pln', 'a/house.bpn'), ['a/house.pln']);
+  assert.deepEqual(open('a/house.bpn'), ['a/house.bpn']);
   assert.deepEqual(open('c/readme.txt'), []);
+});
+
+test('an NWL keeps standalone models beside it available in the picker', () => {
+  assert.deepEqual(open('p/nav/all.nwl', 'p/nav/a.nwc', 'p/nav/sub/b.NWD', 'p/other/independent.nwd'),
+    ['p/nav/all.nwl', 'p/nav/a.nwc', 'p/nav/sub/b.NWD', 'p/other/independent.nwd']);
+});
+
+test('ASC is a fallback, including when a joined project is present', () => {
+  assert.deepEqual(open('p/scan.asc', 'p/readme.txt'), ['p/scan.asc']);
+  assert.deepEqual(open('p/all.nwf', 'p/scan.asc'), ['p/all.nwf']);
+});
+
+test('a joined project does not offer a backup beside its PLN', () => {
+  assert.deepEqual(open('p/all.nwf', 'p/house.pln', 'p/House.BPN', 'p/older/house.bpn'),
+    ['p/all.nwf', 'p/house.pln', 'p/older/house.bpn']);
 });
