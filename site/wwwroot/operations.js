@@ -61,7 +61,7 @@ const modes = {
 const states = Object.fromEntries(Object.keys(modes).map(mode =>
   [mode, { selected: new Set(), results: [], message: '', error: false }]));
 // `modelSource` is the path of the model and the files chosen with it, `offered` the folder chosen on this page.
-let mode, task, modelFile, modelSource, wantedModel, offered, drops = 0;
+let mode, task, modelFile, modelSource, wantedModel, offered, selection = 0;
 
 const accepts = (mode, file, source) => file && (mode === 'export'
   ? exportFormats(file.name, source?.faroFolder).length > 0 : !source?.faroFolder && isRevit(file.name));
@@ -309,7 +309,7 @@ function route() {
 export function selectModelFile(file, source) {
   if (task) return;
   wantedModel = undefined;
-  drops++;
+  selection++;
   if (accepts('export', file, source)) {
     modelFile = file;
     modelSource = source;
@@ -330,6 +330,7 @@ export function selectModelFile(file, source) {
 function selectFile(file) {
   const state = states[mode];
   if (!state || !file || task) return;
+  selection++;
   wantedModel = undefined;
   if (!(mode === 'export' ? canView(file.name) : accepts(mode, file)) || !file.size) {
     showStatus(state, message(!file.size ? 'emptyFile' : 'badFormat'), true);
@@ -347,6 +348,7 @@ function selectFile(file) {
 // Takes the first model of a folder and lists the others beside it.
 function selectFiles(files) {
   if (mode !== 'export' || task) return;
+  selection++;
   const wanted = wantedModel;
   const models = findModels(files, { wanted });
   if (!models.length) {
@@ -561,14 +563,17 @@ for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
     drop.classList.toggle('dragging', !task && (type === 'dragenter' || type === 'dragover'));
     if (type !== 'drop' || task) return;
     const state = states[mode];
-    const current = ++drops;
+    const current = ++selection;
+    const isCurrent = () => !task && states[mode] === state && current === selection;
     droppedFiles(event.dataTransfer).then(files => {
       // Another file may have been chosen while the folder was being listed.
-      if (states[mode] !== state || current !== drops) return;
+      if (!isCurrent()) return;
       if (files.length === 1 && !files[0].path.includes('/')) selectFile(files[0].file);
       else if (mode === 'export') selectFiles(distinctDroppedPaths(files));
       else showStatus(state, message('oneFile'), true);
-    }, error => showStatus(state, error.message, true));
+    }, error => {
+      if (isCurrent()) showStatus(state, error.message, true);
+    });
   });
 }
 window.addEventListener('hashchange', route);

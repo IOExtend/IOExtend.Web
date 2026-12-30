@@ -194,6 +194,41 @@ const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applica
     }
     check('same-named dropped files export their own points', () => assert.deepEqual(exported, [[11, 2, 3], [21, 2, 3]]));
 
+    for (const selection of ['file', 'folder']) for (const fails of [false, true]) {
+      await page.reload();
+      await page.evaluate(() => {
+        let sent = false;
+        const entry = { isDirectory: true, createReader: () => ({ readEntries(resolve, reject) {
+          if (sent) return resolve([]);
+          window.finishDrop = fails => {
+            sent = true;
+            if (fails) reject(new Error('Old drop failed'));
+            else resolve([{ isFile: true, fullPath: '/old/wanted.nwl', file: done => done(new File(['old'], 'wanted.nwl')) }]);
+          };
+        } }) };
+        const event = new Event('drop', { cancelable: true });
+        Object.defineProperty(event, 'dataTransfer', { value: {
+          types: ['Files'], files: [], items: [{ kind: 'file', webkitGetAsEntry: () => entry }],
+        } });
+        window.dispatchEvent(event);
+      });
+      await pick('#operation-input', [['wanted.nwl', 'model.nwc']]);
+      if (selection === 'folder') await pick('#operation-folder', [['wrong/other.nwl', 'model.nwc']]);
+      const before = await page.locator('#operation-status').textContent();
+      const fileBefore = await page.locator('#operation-file').textContent();
+      await page.evaluate(async fails => {
+        window.finishDrop(fails);
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }, fails);
+      const after = await page.locator('#operation-status').textContent();
+      const fileAfter = await page.locator('#operation-file').textContent();
+      check(`newer ${selection} survives an old drop ${fails ? 'failure' : 'completion'}`, () => {
+        assert.match(before, /wanted\.nwl/);
+        assert.equal(after, before);
+        assert.equal(fileAfter, fileBefore);
+      });
+    }
+
     await page.reload();
     await pick('#operation-folder', [
       ['folder/Scan/Scans/1/Params', 'NumRows=1 NumCols=2 RowStartAngle=0 RowEndAngle=1 ColEndAngle=1'],
