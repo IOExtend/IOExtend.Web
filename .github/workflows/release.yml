@@ -106,6 +106,24 @@ jobs:
             $texts = foreach ($file in 'LICENSE', 'THIRD-PARTY-NOTICES.md') { Get-Content "$($library[1])/$file" -Raw -ErrorAction Stop }
             $notices += "`n`n================ $($library[0]) ================`n`n" + ($texts -join "`n")
           }
+          # The reader of the other formats takes its libraries from NuGet, and not every package holds these files.
+          $raw = 'https://raw.githubusercontent.com'
+          $retry = @{ MaximumRetryCount = 3; RetryIntervalSec = 5 }
+          $project = [xml] (Get-Content web/site/scene-reader/IOExtend.SceneReader.csproj -Raw)
+          foreach ($package in $project.SelectNodes('//PackageReference')) {
+            $name = $package.Include.Split('.')[0]
+            # The first two are listed above. IOScene has their licence and no notices.
+            if ($name -in 'IOViewer', 'NwcIO', 'IOScene') { continue }
+            $texts = foreach ($file in 'LICENSE', 'THIRD-PARTY-NOTICES.md') {
+              Invoke-RestMethod "$raw/IOExtend/$name/v$($package.Version)/$file" @retry
+            }
+            $notices += "`n`n================ $name ================`n`n" + ($texts -join "`n")
+          }
+          # TdbIO.Scene brings these two.
+          $notices += "`n`n================ Clipper2 ================`n`n" +
+            (Get-Content ~/.nuget/packages/clipper2/2.0.0/License.txt -Raw -ErrorAction Stop)
+          $notices += "`n`n================ LibTessDotNet ================`n`n" +
+            (Invoke-RestMethod "$raw/speps/LibTessDotNet/v1.1.15/LICENSE.txt" @retry)
           $notices.Replace("`r", '') | Set-Content publish/wwwroot/THIRD-PARTY-NOTICES.txt -Encoding utf8NoBOM
       - name: Check the site in a browser
         shell: bash
