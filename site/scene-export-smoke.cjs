@@ -78,6 +78,15 @@ const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applica
         results[format + 'Explicit'] = await nwl('sub/model.nwc', [first, sub], format);
         results[format + 'Partial'] = await nwl('model.nwc\nC:\\old\\model.nwc', [first, sub], format);
       }
+      const upper = item('p/Sub/model.nwc', Uint8Array.from(one));
+      const other = item('p/sub/other.nwc', Uint8Array.from(two));
+      const moved = item('p/moved/model.nwc', Uint8Array.from(two));
+      for (const format of [undefined, 'obj', 'ifc', 'ifc4']) {
+        const key = format ?? 'view';
+        results[key + 'AmbiguousDirectory'] = await nwl('SUB/model.nwc', [upper, other, moved], format);
+        results[key + 'ExactDirectory'] = await nwl('Sub/MODEL.NWC', [upper, sub], format);
+        results[key + 'MissingCache'] = await nwl('model.rvt', [item('p/model.rvt', 'native source')], format);
+      }
       for (const format of ['ifc', 'ifc4']) {
         results[format + 'Lines'] = await nwl('line.nwc', [lineCache], format);
         results[format + 'Mixed'] = await nwl('model.nwc\nline.nwc', [first, lineCache], format);
@@ -117,6 +126,18 @@ const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applica
       assert.equal(records(results[format + 'Partial'], count), 1);
       assert.match(results[format + 'Partial'].diagnostics, /NWL entry not found/);
       assert.equal(results[format + 'Partial'].missingFiles, true);
+    });
+    for (const format of ['view', 'obj', 'ifc', 'ifc4']) check(`NWL directory lookup in ${format}`, () => {
+      for (const suffix of ['AmbiguousDirectory', 'MissingCache']) {
+        const result = results[format + suffix];
+        assert.equal(result.localized?.key, 'view.missingFiles', `${suffix}: ${result.error ?? 'opened'}`);
+        assert.equal(result.missingFiles, true, suffix);
+        assert.equal(result.text, undefined, suffix);
+      }
+      const exact = results[format + 'ExactDirectory'];
+      assert(exact.text, JSON.stringify(exact));
+      assert.equal(exact.missingFiles, false);
+      if (format !== 'view') assert.equal(records(exact, format === 'obj' ? /^f /gm : /^#\d+=IFCPRODUCTDEFINITIONSHAPE\(/gm), 1);
     });
     for (const [format, schema] of [['ifc', 'IFC2X3'], ['ifc4', 'IFC4']]) check(`geometric ${schema} output`, () => {
       assert.equal(records(results.lineObj, /^l /gm), 2);

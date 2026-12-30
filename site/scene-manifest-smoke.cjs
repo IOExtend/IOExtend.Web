@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
-const { readFile } = require('node:fs/promises');
-const { extname, resolve, sep } = require('node:path');
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { basename, extname, join, resolve, sep } = require('node:path');
 const { chromium } = require('playwright');
 
 const [frameworkDirectory] = process.argv.slice(2);
@@ -9,15 +10,93 @@ assert(frameworkDirectory, 'Usage: node scene-manifest-smoke.cjs <published scen
 const framework = resolve(frameworkDirectory);
 const source = resolve(__dirname, 'wwwroot');
 const prefix = '/scene-reader/_framework/';
-const mime = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
+const mime = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json',
+  '.html': 'text/html', '.css': 'text/css' };
+
+async function openChoice(page, choice) {
+  const picker = page.locator('#status-model');
+  await picker.selectOption(choice);
+  const previous = await page.locator('#viewer').getAttribute('src');
+  await page.locator('#status-models button[type="submit"]').click();
+  await page.waitForFunction(src => {
+    const viewer = document.querySelector('#viewer');
+    return !viewer.hidden && viewer.getAttribute('src') !== src && document.querySelector('#cancel').hidden;
+  }, previous, { timeout: 30000 });
+  const metadata = await page.frameLocator('#viewer').locator('#ioviewer-meta').textContent();
+  return JSON.parse(metadata).geometries.reduce((count, geometry) => count + geometry.positions.n / 3, 0);
+}
+
+async function checkDuplicateDrops(page) {
+  const counts = [];
+  for (const index of [0, 1]) {
+    await page.evaluate(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n'], 'model.obj'));
+      transfer.items.add(new File(['v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n'], 'model.obj'));
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, cancelable: true }));
+    });
+    counts.push(await openChoice(page, { index }));
+  }
+  assert.deepEqual(counts, [3, 4], 'Each same-named choice must open its own geometry');
+  const labels = await page.locator('#status-model option').allTextContents();
+  assert.notEqual(labels[0], labels[1], 'Same-named choices must have distinct labels');
+  console.log('Same-named OBJ choices open 3 and 4 vertices respectively.');
+}
+
+function triangleGlb() {
+  const json = JSON.stringify({ asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }], meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] }],
+    bufferViews: [{ buffer: 0, byteLength: 36, target: 34962 }], buffers: [{ byteLength: 36 }] });
+  const padded = json.padEnd(Math.ceil(json.length / 4) * 4);
+  const packed = words => Buffer.from(new Uint32Array(words).buffer);
+  const positions = Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer);
+  return Buffer.concat([packed([0x46546c67, 2, 28 + padded.length + positions.length, padded.length, 0x4e4f534a]),
+    Buffer.from(padded), packed([positions.length, 0x004e4942]), positions]);
+}
+
+async function checkTilesetFolder(page) {
+  const folder = await mkdtemp(join(tmpdir(), 'viewer-tiles-'));
+  try {
+    await mkdir(join(folder, 'models'));
+    const feature = Buffer.from('{"POINTS_LENGTH":2,"POSITION":{"byteOffset":0}}'.padEnd(60));
+    const points = Buffer.from(new Float32Array([0, 0, 0, 1, 1, 1]).buffer);
+    const header = Buffer.from(new Uint32Array([0x73746e70, 1, 28 + feature.length + points.length,
+      feature.length, points.length, 0, 0]).buffer);
+    await Promise.all([
+      writeFile(join(folder, 'tile.pnts'), Buffer.concat([header, feature, points])),
+      writeFile(join(folder, 'models', 'triangle.glb'), triangleGlb()),
+      writeFile(join(folder, 'tileset.json'), JSON.stringify({ asset: { version: '1.0' }, geometricError: 0, root: {
+        boundingVolume: { sphere: [0, 0, 0, 2] }, geometricError: 0, content: { uri: 'tile.pnts' },
+      } })),
+    ]);
+    const options = page.locator('#status-model option');
+    const showTiles = page.getByRole('button', { name: 'Show GLB and PNTS files' });
+    const root = basename(folder);
+    const chooseFolder = () => page.locator('#folder-input').setInputFiles(folder);
+    await chooseFolder();
+    assert(await showTiles.isVisible(), 'A tileset folder must offer access to its GLB and PNTS files');
+    assert.deepEqual(await options.allTextContents(), [`${root}/tileset.json`]);
+    assert.equal(await openChoice(page, { label: `${root}/tileset.json` }), 2);
+    await chooseFolder();
+    await showTiles.click();
+    assert.deepEqual((await options.allTextContents()).sort(),
+      [`${root}/models/triangle.glb`, `${root}/tile.pnts`, `${root}/tileset.json`]);
+    assert.equal(await openChoice(page, { label: `${root}/models/triangle.glb` }), 3);
+    console.log('Folder picker opens the 2-point tileset and reveals the independent 3-vertex GLB.');
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
 
 (async () => {
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, 'http://localhost').pathname;
-    if (path === '/') return response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!DOCTYPE html>');
+    if (path === '/reader-profile.js')
+      return response.writeHead(200, { 'Content-Type': mime['.js'] }).end('export const threaded = false;');
     const isFramework = path.startsWith(prefix);
     const root = isFramework ? framework : source;
-    const filename = resolve(root, path.slice(isFramework ? prefix.length : 1));
+    const filename = resolve(root, path === '/' ? 'index.html' : path.slice(isFramework ? prefix.length : 1));
     try {
       assert(filename.startsWith(root + sep));
       const bytes = await readFile(filename);
@@ -30,7 +109,7 @@ const mime = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': '
   try {
     const browser = await chromium.launch({ executablePath: process.env.VIEWER_CHROME });
     try {
-      const page = await browser.newPage();
+      const page = await browser.newPage({ locale: 'en-US', serviceWorkers: 'block' });
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
       // Open both manifests from one mount, then damage only the unselected one.
       const results = await page.evaluate(async () => {
@@ -80,6 +159,8 @@ const mime = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': '
       assert.equal(countPoints(results[1]), 3, 'The chosen tileset opens the three 3D Tiles points');
       assert.equal(countPoints(results[2]), 2, 'A broken neighboring tileset does not affect EPT');
       console.log('Browser output: EPT 2 points, tileset 3 points, EPT beside an invalid tileset 2 points.');
+      await checkDuplicateDrops(page);
+      await checkTilesetFolder(page);
     } finally {
       await browser.close();
     }

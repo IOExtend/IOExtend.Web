@@ -108,19 +108,18 @@ const commonFormats = new Set(['.json', '.csv', '.asc', '.bin']);
 const nameOf = path => path.slice(path.lastIndexOf('/') + 1);
 const folderOf = path => path.slice(0, path.lastIndexOf('/') + 1);
 
-function isCompanion(path, project) {
+function isCompanion(path, project, includeTiles) {
   const folder = folderOf(project);
   if (!path.startsWith(folder)) return false;
   const relative = path.slice(folder.length);
   const extension = extensionOf(path);
   switch (nameOf(project)) {
-    case 'tileset.json': return extension === '.pnts' || extension === '.glb';
+    case 'tileset.json': return !includeTiles && (extension === '.pnts' || extension === '.glb');
     case 'ept.json': return /^ept-(data|hierarchy|sources)\//.test(relative);
     case 'cloud.js': return extension === '.bin';
     case 'metadata.json': return relative === 'octree.bin' || relative === 'hierarchy.bin';
   }
   switch (extensionOf(project)) {
-    case '.nwl':
     case '.nwf': return extension === '.nwc' || extension === '.nwd';
     case '.rcp': return extension === '.rcs';
     case '.srf':
@@ -139,7 +138,7 @@ export const usesMainReader = name => isRevit(name) || extensionOf(name) === '.n
  * Finds what to open among `{ file, path }` items: the projects that join other files and the models beside them, or else
  * every model. With `wanted` it finds the files of that name.
  */
-export function findModels(items, wanted) {
+export function findModels(items, { wanted, includeTiles = false } = {}) {
   if (wanted) {
     const isWanted = ({ file }) => file.name === wanted;
     // A tileset can lie in many subfolders under one name, and only its root is a model.
@@ -178,7 +177,7 @@ export function findModels(items, wanted) {
       const lower = path.toLowerCase();
       return !manifests.has(path) && nameOf(lower) !== 'xslib.db1' && !/\.s[mr]f\.data\//.test(lower)
         && extensionOf(lower) !== '.asc'
-        && !projectPaths.some(project => isCompanion(lower, project));
+        && !projectPaths.some(project => isCompanion(lower, project, includeTiles));
     })];
   }
 

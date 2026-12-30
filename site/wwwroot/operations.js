@@ -348,7 +348,7 @@ function selectFile(file) {
 function selectFiles(files) {
   if (mode !== 'export' || task) return;
   const wanted = wantedModel;
-  const models = findModels(files, wanted);
+  const models = findModels(files, { wanted });
   if (!models.length) {
     showStatus(states.export, wanted ? message('folderWithout', { name: wanted }) : message('folderEmpty'), true);
     return;

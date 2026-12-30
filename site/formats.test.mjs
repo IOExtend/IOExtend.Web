@@ -78,7 +78,7 @@ test('a project is opened instead of the files it joins', () => {
 test('the file asked for is found in the chosen folder', () => {
   const items = ['p/a.nwf', 'p/b.nwf', 'p/deep/b.nwf', 't/tileset.json', 't/sub/tileset.json', 'p/part.rcs', 'p/scan.rcp']
     .map(path => ({ path, file: { name: path.split('/').pop() } }));
-  const paths = wanted => findModels(items, wanted).map(({ path }) => path);
+  const paths = wanted => findModels(items, { wanted }).map(({ path }) => path);
   assert.deepEqual(paths('b.nwf'), ['p/b.nwf', 'p/deep/b.nwf']);
   assert.deepEqual(paths('tileset.json'), ['t/tileset.json']);
   assert.deepEqual(paths('part.rcs'), ['p/part.rcs']);
@@ -105,6 +105,12 @@ test('a tileset does not hide independent models in its folder or a sibling fold
     ['p/tiles/tileset.json', 'p/tiles/mesh.obj', 'p/other/model.obj', 'p/other/scan.pnts']);
 });
 
+test('the expanded tileset list includes GLB and PNTS files without expanding other project types', () => {
+  const items = ['p/tileset.json', 'p/tile.pnts', 'p/models/mesh.glb', 'p/all.nwf', 'p/cache.nwc'].map(path => ({ path }));
+  assert.deepEqual(findModels(items, { includeTiles: true }).map(({ path }) => path),
+    ['p/all.nwf', 'p/tileset.json', 'p/tile.pnts', 'p/models/mesh.glb']);
+});
+
 test('files of other programs do not hide the model', () => {
   assert.deepEqual(open('m/House.db1', 'm/xslib.db1', 'm/ref/crane.dwg', 'm/old/House.db1'), ['m/House.db1']);
   assert.deepEqual(open('m/house.ifc', 'm/metadata.json', 'm/parts.csv'), ['m/house.ifc']);
@@ -115,9 +121,9 @@ test('files of other programs do not hide the model', () => {
   assert.deepEqual(open('c/readme.txt'), []);
 });
 
-test('an NWL hides caches in its folder tree, not in a sibling folder', () => {
+test('an NWL keeps standalone models beside it available in the picker', () => {
   assert.deepEqual(open('p/nav/all.nwl', 'p/nav/a.nwc', 'p/nav/sub/b.NWD', 'p/other/independent.nwd'),
-    ['p/nav/all.nwl', 'p/other/independent.nwd']);
+    ['p/nav/all.nwl', 'p/nav/a.nwc', 'p/nav/sub/b.NWD', 'p/other/independent.nwd']);
 });
 
 test('ASC is a fallback, including when a joined project is present', () => {
