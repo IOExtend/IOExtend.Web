@@ -122,15 +122,41 @@ internal static partial class Program
     private static IEnumerable<string> WriteAssembly(string path, string format, string output, string[] selectedPaths)
     {
         var (assembly, diagnostics) = OpenAssembly(path, selectedPaths);
-        ReportScene(0, 0, 0, diagnostics.Count(d => d.Severity == SceneSeverity.Warning),
-            diagnostics.Count(d => d.Severity == SceneSeverity.Error), HasMissingFiles(path, diagnostics));
         using var file = File.Create(output, BufferSize);
-        using var text = new StreamWriter(file);
+        using var text = new IfcProductCountingWriter(file);
         assembly.SaveIfc(text, new NwcIfcExportOptions
         {
             SchemaVersion = format == "ifc4" ? NwcIfcSchemaVersion.Ifc4 : NwcIfcSchemaVersion.Ifc2x3,
         });
-        return diagnostics.Select(diagnostic => diagnostic.Message);
+        int sourceMeshes = assembly.Models.Sum(model => model.Meshes.Count);
+        int omitted = sourceMeshes - text.ProductCount;
+        ReportScene(text.ProductCount, text.ProductCount, text.ProductCount,
+            diagnostics.Count(d => d.Severity == SceneSeverity.Warning) + (omitted > 0 ? 1 : 0),
+            diagnostics.Count(d => d.Severity == SceneSeverity.Error), HasMissingFiles(path, diagnostics));
+        if (text.ProductCount == 0) throw NoGeometry();
+        var messages = diagnostics.Select(diagnostic => diagnostic.Message);
+        return omitted <= 0 ? messages : messages.Prepend($"Skipped {omitted} of {sourceMeshes} source meshes without IFC triangle geometry.");
+    }
+
+    // NwcIO's assembly writer emits one product definition shape per mesh it writes. Count the
+    // entity names in the streaming writer, not the contents of quoted values or a copy of the file.
+    private sealed class IfcProductCountingWriter(Stream stream) : StreamWriter(stream)
+    {
+        private bool entityNameNext;
+        internal int ProductCount { get; private set; }
+
+        public override void Write(char value)
+        {
+            entityNameNext = value == '=';
+            base.Write(value);
+        }
+
+        public override void Write(string? value)
+        {
+            if (entityNameNext && value == "IFCPRODUCTDEFINITIONSHAPE") ProductCount++;
+            entityNameNext = false;
+            base.Write(value);
+        }
     }
 
     private static IEnumerable<string> WritePoints(string path, string format, string output, bool faroFolder)
