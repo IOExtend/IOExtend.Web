@@ -53,7 +53,8 @@ internal static partial class Program
     private static IEnumerable<string> WriteScene(string path, string format, string output, string[] selectedPaths, bool faroFolder)
     {
         var options = new HtmlViewerOptions { Title = faroFolder ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path) };
-        var (viewer, diagnostics) = faroFolder ? ReadPoints(path, faroFolder) : Read(path, options, format == "html", selectedPaths);
+        bool forViewer = format == "html";
+        var (viewer, diagnostics) = faroFolder ? ReadPoints(path, forViewer, faroFolder) : Read(path, options, forViewer, selectedPaths);
         if (string.IsNullOrEmpty(viewer.Scene.Title)) viewer.Scene.Title = options.Title;
 
         ReportScene(viewer.Scene.Elements.Count, viewer.Scene.Instances.Count, viewer.Scene.Geometries.Count,
@@ -166,7 +167,7 @@ internal static partial class Program
             ".glb" => (GlbViewerImporter.Load(path), []),
             ".obj" => (ObjViewerImporter.Load(path), []),
             ".json" when !IsDataset(path) => (JsonViewerImporter.Load(path), []),
-            _ => ReadPoints(path),
+            _ => ReadPoints(path, forViewer),
         };
 
     private static bool IsDataset(string path) =>
@@ -384,7 +385,7 @@ internal static partial class Program
         return (new ViewerDocument(result.Document), result.Diagnostics);
     }
 
-    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadPoints(string path, bool faroFolder = false)
+    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadPoints(string path, bool forViewer, bool faroFolder = false)
     {
         using var cloud = OpenPoints(path, faroFolder);
         long count = (cloud as LgsxDocument)?.GetEncodedPointCount() ?? cloud.TotalPointCount;
@@ -398,7 +399,7 @@ internal static partial class Program
             // The reader takes points in file order, so without a step a large project would show its first scans only.
             SubsampleStep = (int)Math.Clamp(Math.Ceiling(count / (double)MaxPoints), 1, int.MaxValue),
             MaxDegreeOfParallelism = 1,
-            PointObserver = (geometry, point) =>
+            PointObserver = forViewer ? (geometry, point) =>
             {
                 if (!colors.TryGetValue(geometry, out var bytes)) colors[geometry] = bytes = [];
                 var color = new PclColor(204, 204, 204);
@@ -416,11 +417,13 @@ internal static partial class Program
                 bytes.Add(color.R);
                 bytes.Add(color.G);
                 bytes.Add(color.B);
-            },
+            } : null,
         });
         var viewer = new ViewerDocument(result.Document);
         foreach (int geometry in colored) viewer.PointColors.Add(geometry, [.. colors[geometry]]);
-        return (viewer, [.. result.Diagnostics.Where(diagnostic => diagnostic.Code != "colours-dropped")]);
+        return (viewer, viewer.PointColors.Count > 0
+            ? [.. result.Diagnostics.Where(diagnostic => diagnostic.Code != "colours-dropped")]
+            : result.Diagnostics);
     }
 
     [JSImport("reportScene", "scene")]
