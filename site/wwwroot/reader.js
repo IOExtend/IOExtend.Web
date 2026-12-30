@@ -42,7 +42,7 @@ self.onmessage = async ({ data }) => {
   let loadingRuntime = false;
   const scratch = [];
   let propertyScratch;
-  const scratchLengths = [0, 0];
+  const scratchLengths = [0, 0, 0];
   let scratchBytes = 0;
   const logError = console.error;
   console.error = (...messages) => {
@@ -152,7 +152,7 @@ self.onmessage = async ({ data }) => {
     if (pooledGc && typeof setSgenPool !== 'function')
       throw new Error('view.profileMissing');
     function transfer(index, offset, address, count, writing) {
-      const handle = scratch[index];
+      const handle = index === 2 ? propertyScratch : scratch[index];
       const start = address >>> 0;
       const bytes = localHeapViewU8().subarray(start, start + count);
       if (!handle || bytes.length !== count) throw new Error('view.scratchFailed');
@@ -167,7 +167,7 @@ self.onmessage = async ({ data }) => {
       }
       const previous = scratchBytes;
       scratchLengths[index] = Math.max(scratchLengths[index], offset + written);
-      scratchBytes = scratchLengths[0] + scratchLengths[1];
+      scratchBytes = scratchLengths[0] + scratchLengths[1] + scratchLengths[2];
       const interval = 256 * 1024 * 1024;
       if (Math.floor(previous / interval) < Math.floor(scratchBytes / interval))
         console.debug('IOExtend scratch', JSON.stringify({ scratchBytes, wasmBytes: localHeapViewU8().byteLength }));
@@ -190,6 +190,7 @@ self.onmessage = async ({ data }) => {
       },
       scratchTransfer: transfer.bind(null, 0),
       triangleTransfer: transfer.bind(null, 1),
+      propertyTransfer: transfer.bind(null, 2),
       resetPartitionScratch() {
         scratch[0].truncate(0);
         if (revit && largeHeap) scratch[0] = memoryScratchFile(scratch[0], clusterMemoryBytes);
@@ -207,7 +208,9 @@ self.onmessage = async ({ data }) => {
         // The reader goes on with the properties, and the page is built from the cluster source meanwhile.
         scratch[0] = propertyScratch;
         propertyScratch = undefined;
-        scratchLengths[0] = 0;
+        // A large Navisworks model has its properties written by now.
+        scratchLengths[0] = scratchLengths[2];
+        scratchLengths[2] = 0;
         triangles = count;
         self.postMessage({ warnings, errors, triangles, cluster }, cluster?.blocks ?? []);
       },

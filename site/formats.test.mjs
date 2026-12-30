@@ -17,7 +17,8 @@ test('the start screen lists only formats the viewer opens', async () => {
 });
 
 test('Revit models and Navisworks caches keep their own reader', () => {
-  assert.deepEqual(['a.RVT', 'a.rfa', 'a.nwc', 'a.nwd', 'a.ifc'].map(usesMainReader), [true, true, true, false, false]);
+  assert.deepEqual(['a.RVT', 'a.rfa', 'a.nwc', 'a.nwd', 'a.ifc'].map(name => usesMainReader({ name, size: 1 })), [true, true, true, false, false]);
+  assert.deepEqual(['a.nwd', 'a.ifc'].map(name => usesMainReader({ name, size: 2 ** 25 })), [true, false]);
 });
 
 const ids = (name, tool) => exportFormats(name).filter(format => !tool || format.tool === tool).map(({ id }) => id);

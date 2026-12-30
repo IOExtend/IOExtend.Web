@@ -6,6 +6,9 @@ param(
     [Parameter(Mandatory)] [string] $DowngradeSource,
     [Alias('ExportLargeHeap')] [switch] $LargeHeap,
     [string] $IOViewerSource,
+    [string] $DwgIOSource,
+    [string] $IfcIOSource,
+    [string] $PclIOSource,
     [string] $ParallelDowngradeGzipWasm,
     [switch] $ParallelDowngradeRecords,
     [string] $DowngradeInflateZlibHeaders,
@@ -47,7 +50,13 @@ function Publish-Tool([string] $name, [string] $project, [string[]] $properties)
     Copy-Item -Path (Join-Path $output 'wwwroot/*') -Destination $destination -Recurse -Force
 }
 
-Publish-Tool 'scene-reader' (Join-Path $PSScriptRoot '../scene-reader/IOExtend.SceneReader.csproj') @()
+Publish-Tool 'scene-reader' (Join-Path $PSScriptRoot '../scene-reader/IOExtend.SceneReader.csproj') @(
+    "-p:NwcIOSource=$((Resolve-Path -LiteralPath $NwcIOSource).Path)"
+    if ($DwgIOSource) { "-p:DwgIOSource=$((Resolve-Path -LiteralPath $DwgIOSource).Path)" }
+    if ($IfcIOSource) { "-p:IfcIOSource=$((Resolve-Path -LiteralPath $IfcIOSource).Path)" }
+    if ($IOViewerSource) { "-p:IOViewerSource=$((Resolve-Path -LiteralPath $IOViewerSource).Path)" }
+    if ($PclIOSource) { "-p:PclIOSource=$((Resolve-Path -LiteralPath $PclIOSource).Path)" }
+)
 Publish-Tool 'model-export' $operations @(
     "-p:RvtIOProgressSource=$((Resolve-Path -LiteralPath $RvtIOProgressSource).Path)"
     "-p:NwcIOSource=$((Resolve-Path -LiteralPath $NwcIOSource).Path)"

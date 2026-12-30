@@ -79,7 +79,7 @@ jobs:
           $env:EM_CACHE = "$(Get-Tools Cache)/emscripten/cache"
           $env:EM_CONFIG = "$sdk/emscripten/.emscripten"
           dotnet publish web/site/native-aot/IOExtend.Reader.csproj -c Release -o reader --artifacts-path build/reader `
-            "-p:IOViewerSource=$PWD/ioviewer" "-p:RvtIOProgressSource=$PWD/rvtio" "-p:EmscriptenSdkToolsPath=$sdk/"
+            "-p:IOViewerSource=$PWD/ioviewer" "-p:RvtIOProgressSource=$PWD/rvtio" "-p:NwcIOSource=$PWD/nwcio" "-p:EmscriptenSdkToolsPath=$sdk/"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install the viewer's packages
         working-directory: ioviewer/src/IOViewer/Viewer
@@ -88,7 +88,7 @@ jobs:
         shell: pwsh
         run: |
           dotnet publish web/site/IOExtend.Web.csproj -c Release -o publish --artifacts-path build/site -p:IOExtendAot=false `
-            "-p:IOExtendNativeReader=$PWD/reader" "-p:IOViewerSource=$PWD/ioviewer" "-p:RvtIOProgressSource=$PWD/rvtio"
+            "-p:IOExtendNativeReader=$PWD/reader" "-p:IOViewerSource=$PWD/ioviewer" "-p:RvtIOProgressSource=$PWD/rvtio" "-p:NwcIOSource=$PWD/nwcio"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build the export and the downgrade
         shell: pwsh

@@ -97,12 +97,19 @@ internal static partial class Program
         // A family opens on the standalone page: it switches the types, and the paged viewer does not.
         bool family = RevitFamily.Is(name);
         using var stream = new BrowserFileStream(length, ReadRange, cacheSectors: revit && useScratch);
+#if LOCAL_MESH_PAGES && !FAST_RVT_READER
+        if (usePages && !revit && length >= LargeNavisworksBytes)
+        {
+            ReadLargeNavisworks(stream, name);
+            return [];
+        }
+#endif
         using var triangleScratch = revit && !family && useScratch ? OpenReaderScratch(triangles: true) : null;
         var (document, diagnostics) = extension switch
         {
             ".rvt" or ".rfa" => ReadRvt(stream, name, triangleScratch),
 #if !FAST_RVT_READER
-            ".nwc" => ReadNwc(stream, name),
+            ".nwc" or ".nwd" => ReadNwc(stream, name),
 #endif
             _ => throw new InvalidDataException("chooseRvtNwc"),
         };
@@ -120,11 +127,8 @@ internal static partial class Program
 #if LOCAL_MESH_PAGES
         if (usePages && !family && scene.Geometries.All(geometry => geometry.Topology == SceneTopology.Triangles))
         {
-            long triangles;
-            using (var cluster = new BufferedStream(new BrowserScratchStream(), 64 * 1024))
-                triangles = ClusterSourceWriter.Export(document, cluster, new HtmlViewerOptions { IncludeProperties = false });
-            // The page opens on the cluster source. The same scratch stream now leads to the file of the properties.
-            ReportCluster(triangles);
+            // The page opens on the cluster source. The same scratch stream then leads to the file of the properties.
+            WriteCluster(document);
             using var properties = new BufferedStream(new BrowserScratchStream(), 64 * 1024);
             ClusterSourceWriter.WriteProperties(document, properties);
             return [];
@@ -135,6 +139,16 @@ internal static partial class Program
         HtmlViewerExporter.Export(document, html);
         return html.ToArray();
     }
+
+#if LOCAL_MESH_PAGES
+    private static void WriteCluster(ViewerDocument document)
+    {
+        long triangles;
+        using (var cluster = new BufferedStream(new BrowserScratchStream(), 64 * 1024))
+            triangles = ClusterSourceWriter.Export(document, cluster, new HtmlViewerOptions { IncludeProperties = false });
+        ReportCluster(triangles);
+    }
+#endif
 
 #if BROWSER_THREADS
     [JSImport("reportHtml", "viewer")]
@@ -166,7 +180,7 @@ internal static partial class Program
     private const int ReaderScratchPages = 256;
 
     private static Stream OpenReaderScratch(bool triangles) =>
-        new ScratchPageStream(new BrowserScratchStream(triangles), ReaderScratchPageBytes, ReaderScratchPages);
+        new ScratchPageStream(new BrowserScratchStream(triangles ? BrowserScratch.Triangles : BrowserScratch.Partitions), ReaderScratchPageBytes, ReaderScratchPages);
 
     private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadRvt(Stream stream, string name, Stream? triangleScratch)
     {
@@ -210,13 +224,44 @@ internal static partial class Program
         ReportProgress(percent, "view.rvtScene", update.Completed, update.Total);
     }
 
+#if LOCAL_MESH_PAGES && !FAST_RVT_READER
+    // A larger file may not fit in the browser's memory at once. site.js sends such an NWD here too (isLargeNavisworks in formats.js).
+    private const long LargeNavisworksBytes = 32L * 1024 * 1024;
+
+    private static void ReadLargeNavisworks(Stream stream, string name)
+    {
+        ReportProgress(8, "view.nwcContainer");
+        using var geometry = OpenReaderScratch(triangles: true);
+        NwcSceneResult result;
+        using (var properties = new BufferedStream(new BrowserScratchStream(BrowserScratch.Properties), 64 * 1024))
+        {
+            result = NwcSceneReader.ReadLarge(stream, new NwcSceneOptions { ModelKey = name, PreserveGeometry = true }, geometry,
+                part =>
+                {
+                    ReportProgress(72, "view.nwcProperties");
+                    ClusterSourceWriter.WriteProperties(new ViewerDocument(part), properties);
+                },
+                new InlineProgress<NwcProgress>(ReportNwcProgress));
+        }
+
+        var scene = result.Document;
+        if (!scene.Geometries.Any(g => g.Topology == SceneTopology.Triangles)) throw new InvalidDataException("view.noGeometry");
+        // The pages hold triangles only, so lines and points are reported as missing.
+        int undrawn = scene.Geometries.Any(g => g.Topology != SceneTopology.Triangles) ? 1 : 0;
+        ReportDiagnostics(result.Diagnostics.Count(d => d.Severity == SceneSeverity.Warning) + undrawn,
+            result.Diagnostics.Count(d => d.Severity == SceneSeverity.Error));
+        ReportScene(scene.Elements.Count, scene.Instances.Count, scene.Geometries.Count);
+        WriteCluster(new ViewerDocument(scene));
+    }
+#endif
+
 #if !FAST_RVT_READER
     private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadNwc(Stream stream, string name)
     {
         ReportProgress(8, "view.nwcContainer");
         var document = NwcDocument.Open(stream, null, Path.GetFileNameWithoutExtension(name),
             new InlineProgress<NwcProgress>(ReportNwcProgress), default);
-        var result = NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = name });
+        var result = NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = name, PreserveGeometry = true });
         return (new ViewerDocument(result.Document), result.Diagnostics);
     }
 #endif
