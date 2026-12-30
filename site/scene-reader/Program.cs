@@ -44,11 +44,13 @@ internal static partial class Program
         var (viewer, diagnostics) = Read(path, options, selectedPaths);
         if (string.IsNullOrEmpty(viewer.Scene.Title)) viewer.Scene.Title = options.Title;
 
+        bool nwl = Path.GetExtension(path).Equals(".nwl", StringComparison.OrdinalIgnoreCase);
         ReportScene(viewer.Scene.Elements.Count, viewer.Scene.Instances.Count, viewer.Scene.Geometries.Count,
             diagnostics.Count(d => d.Severity == SceneSeverity.Warning),
             diagnostics.Count(d => d.Severity == SceneSeverity.Error),
-            diagnostics.Any(d => d.Code is "missing-xref" or "NwfUnresolvedXref" or "missing-catalog"
-                || Path.GetExtension(path).Equals(".nwl", StringComparison.OrdinalIgnoreCase) && d.Code == "NwfCacheMissing"));
+            // NWL resolves every path before calling NwcIO. Its unresolved warning can also mean a present cache was unreadable.
+            diagnostics.Any(d => d.Code is "missing-xref" or "missing-catalog"
+                || d.Code == (nwl ? "NwfCacheMissing" : "NwfUnresolvedXref")));
         if (viewer.Scene.Instances.Count == 0 && viewer.Annotations.Count == 0) throw new InvalidDataException("view.noGeometry");
 
         using var html = File.Create(output);
@@ -97,6 +99,8 @@ internal static partial class Program
         }
 
         var folder = Path.GetDirectoryName(path)!;
+        // A numbered folder for a duplicate loose list is only a picker label, not its relative path base.
+        if (CanonicalInputFile(path, allowSynthetic: false) is null) folder = Path.GetDirectoryName(folder)!;
         var models = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var diagnostics = new List<SceneDiagnostic>();
@@ -106,7 +110,7 @@ internal static partial class Program
             var line = Environment.ExpandEnvironmentVariables(raw.Trim()).Replace('\\', '/');
             if (line.Length == 0) continue;
             var model = Resolve(line);
-            if (model is null) diagnostics.Add(new(SceneSeverity.Warning, "NwfUnresolvedXref", $"NWL entry not found: {raw.Trim()}"));
+            if (model is null) diagnostics.Add(new(SceneSeverity.Warning, "missing-xref", $"NWL entry not found: {raw.Trim()}"));
             else if (seen.Add(model)) models.Add(model);
         }
 
@@ -118,7 +122,7 @@ internal static partial class Program
             var assembly = NwcAssembly.OpenNwl(list, new NwcReaderOptions { KeepStreamCatalog = false });
             // A native entry appends '.nwc' inside NwcIO, even if the mounted cache has a differently cased suffix.
             var unique = assembly.Models.DistinctBy(model =>
-                model.GetLoadedPath() is { } loaded ? CanonicalInputFile(loaded) ?? loaded : null, StringComparer.Ordinal).ToArray();
+                model.GetLoadedPath() is { } loaded ? CanonicalInputFile(loaded, allowSynthetic: true) ?? loaded : null, StringComparer.Ordinal).ToArray();
             var sceneAssembly = unique.Length == assembly.Models.Count ? assembly : NwcAssembly.Create(assembly.Name, unique);
             var (viewer, sceneDiagnostics) = ReadAssembly(sceneAssembly);
             diagnostics.AddRange(sceneDiagnostics);
@@ -133,17 +137,17 @@ internal static partial class Program
 
         string? Resolve(string line)
         {
-            // Do not let Unix path normalization turn a foreign root into a directory under the list.
-            bool foreign = line.StartsWith("//", StringComparison.Ordinal)
-                || line.Length >= 3 && char.IsAsciiLetter(line[0]) && line[1] == ':' && line[2] == '/';
+            // Both rooted and drive-relative Windows paths refer to a drive the mount cannot represent.
+            bool hasDrive = line.Length >= 2 && char.IsAsciiLetter(line[0]) && line[1] == ':';
+            bool foreign = hasDrive || line.StartsWith("//", StringComparison.Ordinal);
             var stated = foreign ? null : Path.GetFullPath(line, folder);
-            var name = Path.GetFileName(stated ?? line);
+            var name = Path.GetFileName(stated ?? (hasDrive ? line[2..] : line));
             var extension = Path.GetExtension(name).ToLowerInvariant();
             if (extension is ".nwl" or ".nwf") return stated ?? line; // NwcIO reports nested projects as skipped.
             bool native = NativeNavisworksExtensions.Contains(extension);
-            if (stated is not null && CanonicalInputFile(stated) is { } exact) return CheckSource(exact, native);
+            if (stated is not null && CanonicalInputFile(stated, allowSynthetic: false) is { } exact) return CheckSource(exact, native);
             // Keep the native extension so OpenNwl checks whether the cache was made from this source.
-            if (native && stated is not null && CanonicalInputFile(Path.ChangeExtension(stated, ".nwc")) is { } beside)
+            if (native && stated is not null && CanonicalInputFile(Path.ChangeExtension(stated, ".nwc"), allowSynthetic: false) is { } beside)
                 return Path.ChangeExtension(beside, extension);
             if (byName.TryGetValue(name.Normalize(), out var moved)) return moved is null ? null : CheckSource(moved, native);
             if (native && byName.GetValueOrDefault(Path.ChangeExtension(name, ".nwc").Normalize()) is { } movedCache)
@@ -154,7 +158,7 @@ internal static partial class Program
         string CheckSource(string source, bool native)
         {
             // Only test for presence here; NwcIO still checks readability and provenance.
-            if (native && CanonicalInputFile(Path.ChangeExtension(source, ".nwc")) is null) missingCache = true;
+            if (native && CanonicalInputFile(Path.ChangeExtension(source, ".nwc"), allowSynthetic: false) is null) missingCache = true;
             return source;
         }
     }
@@ -313,5 +317,5 @@ internal static partial class Program
     private static partial void ReportScene(int elements, int instances, int geometries, int warnings, int errors, bool missingFiles);
 
     [JSImport("canonicalInputFile", "scene")]
-    private static partial string? CanonicalInputFile(string path);
+    private static partial string? CanonicalInputFile(string path, bool allowSynthetic);
 }
