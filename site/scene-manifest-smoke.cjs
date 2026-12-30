@@ -9,15 +9,47 @@ assert(frameworkDirectory, 'Usage: node scene-manifest-smoke.cjs <published scen
 const framework = resolve(frameworkDirectory);
 const source = resolve(__dirname, 'wwwroot');
 const prefix = '/scene-reader/_framework/';
-const mime = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
+const mime = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json',
+  '.html': 'text/html', '.css': 'text/css' };
+
+async function openChoice(page, choice) {
+  const picker = page.locator('#status-model');
+  await picker.selectOption(choice);
+  const previous = await page.locator('#viewer').getAttribute('src');
+  await page.locator('#status-models button[type="submit"]').click();
+  await page.waitForFunction(src => {
+    const viewer = document.querySelector('#viewer');
+    return !viewer.hidden && viewer.getAttribute('src') !== src && document.querySelector('#cancel').hidden;
+  }, previous, { timeout: 30000 });
+  const metadata = await page.frameLocator('#viewer').locator('#ioviewer-meta').textContent();
+  return JSON.parse(metadata).geometries.reduce((count, geometry) => count + geometry.positions.n / 3, 0);
+}
+
+async function checkDuplicateDrops(page) {
+  const counts = [];
+  for (const index of [0, 1]) {
+    await page.evaluate(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n'], 'model.obj'));
+      transfer.items.add(new File(['v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n'], 'model.obj'));
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, cancelable: true }));
+    });
+    counts.push(await openChoice(page, { index }));
+  }
+  assert.deepEqual(counts, [3, 4], 'Each same-named choice must open its own geometry');
+  const labels = await page.locator('#status-model option').allTextContents();
+  assert.notEqual(labels[0], labels[1], 'Same-named choices must have distinct labels');
+  console.log('Same-named OBJ choices open 3 and 4 vertices respectively.');
+}
 
 (async () => {
   const server = createServer(async (request, response) => {
     const path = new URL(request.url, 'http://localhost').pathname;
-    if (path === '/') return response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!DOCTYPE html>');
+    if (path === '/reader-profile.js')
+      return response.writeHead(200, { 'Content-Type': mime['.js'] }).end('export const threaded = false;');
     const isFramework = path.startsWith(prefix);
     const root = isFramework ? framework : source;
-    const filename = resolve(root, path.slice(isFramework ? prefix.length : 1));
+    const filename = resolve(root, path === '/' ? 'index.html' : path.slice(isFramework ? prefix.length : 1));
     try {
       assert(filename.startsWith(root + sep));
       const bytes = await readFile(filename);
@@ -30,7 +62,7 @@ const mime = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': '
   try {
     const browser = await chromium.launch({ executablePath: process.env.VIEWER_CHROME });
     try {
-      const page = await browser.newPage();
+      const page = await browser.newPage({ locale: 'en-US', serviceWorkers: 'block' });
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
       // Open both manifests from one mount, then damage only the unselected one.
       const results = await page.evaluate(async () => {
@@ -80,6 +112,7 @@ const mime = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': '
       assert.equal(countPoints(results[1]), 3, 'The chosen tileset opens the three 3D Tiles points');
       assert.equal(countPoints(results[2]), 2, 'A broken neighboring tileset does not affect EPT');
       console.log('Browser output: EPT 2 points, tileset 3 points, EPT beside an invalid tileset 2 points.');
+      await checkDuplicateDrops(page);
     } finally {
       await browser.close();
     }

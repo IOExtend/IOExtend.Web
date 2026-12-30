@@ -1,5 +1,5 @@
 import { formatNumber, lang, localize, message, setupLanguage, t } from './i18n.js';
-import { droppedFiles } from './dropped-files.js';
+import { distinctDroppedPaths, droppedFiles } from './dropped-files.js';
 import { canView, findModels, isRevit, needsFolder, usesMainReader, viewerFormats } from './formats.js';
 import { isModelSelectionLocked, selectModelFile, sourceGeometryWorkers } from './operations.js';
 import * as readerProfile from './reader-profile.js';
@@ -311,8 +311,8 @@ function offerFolder(name) {
   statusFolder.hidden = false;
 }
 
-function selectModel({ file, path }, files) {
-  selectModelFile(file, usesMainReader(file.name) ? undefined : { path, files });
+function selectModel({ file, path, loose }, files) {
+  selectModelFile(file, usesMainReader(file.name) ? undefined : { path, files, loose });
 }
 
 // Opens the model of a folder, or lets the user pick one of several.
@@ -349,7 +349,7 @@ async function openFile({ file, source }) {
     readerPath = fallbackReader;
   }
   // Files dropped or chosen one by one can still miss the ones beside them.
-  const wholeFolder = source?.path.includes('/');
+  const wholeFolder = source && !source.loose && source.path.includes('/');
   const open = { file, started, controller: new AbortController() };
   opening = open;
   showStatus(message('loadKernel'));
@@ -524,7 +524,7 @@ const canOpenDrop = () => !workspace.hidden && !opening && !isModelSelectionLock
 function openDrop(files) {
   if (!canOpenDrop()) return;
   if (files.length === 1 && !files[0].path.includes('/')) selectViewerFile(files[0].file);
-  else selectViewerFiles(files);
+  else selectViewerFiles(distinctDroppedPaths(files));
 }
 
 window.addEventListener('message', event => {

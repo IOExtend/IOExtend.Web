@@ -23,3 +23,24 @@ export async function droppedFiles(dataTransfer) {
   for (const entry of entries) await visit(entry);
   return found;
 }
+
+// Separate loose files with the same name without guessing which one a companion file belongs to.
+export function distinctDroppedPaths(files) {
+  const seen = new Set();
+  const duplicates = new Set();
+  for (const { path } of files) {
+    if (path.includes('/')) continue;
+    if (seen.has(path)) duplicates.add(path);
+    seen.add(path);
+  }
+  if (!duplicates.size) return files;
+
+  const roots = new Set(files.map(({ path }) => path.split('/', 1)[0].normalize().toLowerCase()));
+  let number = 0;
+  return files.map(item => {
+    if (!duplicates.has(item.path)) return item;
+    let folder;
+    do folder = String(++number); while (roots.has(folder));
+    return { ...item, path: `${folder}/${item.path}`, loose: true };
+  });
+}
