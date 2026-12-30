@@ -1,5 +1,5 @@
 import { droppedFiles } from './dropped-files.js';
-import { canView, exportFormats, findModels, isRevit, needsFolder, viewerFormats } from './formats.js';
+import { canView, exportFormats, extensionOf, findModels, isRevit, needsFolder, viewerFormats } from './formats.js';
 import { targetReleases } from './revit-versions.js';
 import { formatNumber, hasTranslation, localize, message, t } from './i18n.js';
 import { createScratch, disposeScratch } from './scratch-directory.js';
@@ -347,7 +347,6 @@ function selectFile(file) {
 function selectFiles(files) {
   if (mode !== 'export' || task) return;
   const wanted = wantedModel;
-  wantedModel = undefined;
   const models = findModels(files, wanted);
   if (!models.length) {
     showStatus(states.export, wanted ? message('folderWithout', { name: wanted }) : message('folderEmpty'), true);
@@ -502,7 +501,7 @@ async function start(event) {
     }
     const completed = state.results.filter(result => result.file).length;
     // Files chosen one by one can still miss the ones beside them.
-    const askFolder = job.missingFiles && !modelSource?.path.includes('/');
+    const askFolder = job.missingFiles && (!modelSource?.path.includes('/') || extensionOf(modelFile.name) === '.nwl');
     if (askFolder) wantedModel = modelFile.name;
     showStatus(state, askFolder ? message('view.missingFiles') : completed === formats.length ? message('done')
       : completed ? message('partlyDone', { done: completed, total: formats.length }) : message('failed'), !completed);
