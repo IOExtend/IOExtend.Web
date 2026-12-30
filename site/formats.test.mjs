@@ -54,9 +54,9 @@ test('files of other programs do not hide the model', () => {
   assert.deepEqual(open('c/readme.txt'), []);
 });
 
-test('an NWL hides caches in its folder tree, not in a sibling folder', () => {
+test('an NWL keeps standalone models beside it available in the picker', () => {
   assert.deepEqual(open('p/nav/all.nwl', 'p/nav/a.nwc', 'p/nav/sub/b.NWD', 'p/other/independent.nwd'),
-    ['p/nav/all.nwl', 'p/other/independent.nwd']);
+    ['p/nav/all.nwl', 'p/nav/a.nwc', 'p/nav/sub/b.NWD', 'p/other/independent.nwd']);
 });
 
 test('ASC is a fallback, including when a joined project is present', () => {

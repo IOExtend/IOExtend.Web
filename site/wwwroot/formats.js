@@ -88,7 +88,6 @@ function isCompanion(path, project) {
     case 'metadata.json': return relative === 'octree.bin' || relative === 'hierarchy.bin';
   }
   switch (extensionOf(project)) {
-    case '.nwl':
     case '.nwf': return extension === '.nwc' || extension === '.nwd';
     case '.rcp': return extension === '.rcs';
     case '.srf':
