@@ -149,9 +149,10 @@ jobs:
     permissions:
       contents: write
       pages: write
-    # Two tags pushed together are published one after the other.
+    # Two tags pushed together are published one after the other. A pending publish is not replaced by a later one.
     concurrency:
       group: pages
+      queue: max
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
