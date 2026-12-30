@@ -22,6 +22,7 @@ self.onmessage = async ({ data: { files, path, format, suffix, scratchDirectory 
   let storage;
   try {
     const { getAssemblyExports, getConfig, Module: { FS: fs }, setModuleImports } = await dotnet.create();
+    const extension = extensionOf(path);
     const size = files.find(item => item.path === path)?.file.size;
     let total = 0;
     let nextReport = 0;
@@ -32,7 +33,7 @@ self.onmessage = async ({ data: { files, path, format, suffix, scratchDirectory 
       // The other files of a folder are not known in advance, so the share is counted for a single file only.
       const percent = files.length === 1 ? Math.min(90, 5 + Math.floor(85 * total / size)) : 5;
       self.postMessage({ progress: { percent, key: 'view.checkBytes', completed: total / (1024 * 1024), phase: 'decode', bytesRead: total } });
-    }, ['.nwf', '.nwl', '.dwg'].includes(extensionOf(path)));
+    }, ['.nwf', '.dwg'].includes(extension));
     setModuleImports('scene', {
       reportScene(elements, instances, geometries, warnings, errors, missingFiles) {
         scene = { warnings, errors, missingFiles };
@@ -47,7 +48,8 @@ self.onmessage = async ({ data: { files, path, format, suffix, scratchDirectory 
       fs.mkdir('/result');
       storage = await createResultStorage(fs, output, scratchDirectory, 1);
     }
-    const diagnostics = Program.Write(`${root}/${path}`, format ?? 'html', output);
+    const selectedPaths = extension === '.nwl' ? files.map(item => `${root}/${item.path}`) : [];
+    const diagnostics = Program.Write(`${root}/${path}`, format ?? 'html', output, selectedPaths);
     const { node } = fs.lookupPath(output);
     if (format) {
       const source = path.slice(path.lastIndexOf('/') + 1);
@@ -61,7 +63,7 @@ self.onmessage = async ({ data: { files, path, format, suffix, scratchDirectory 
     const key = outOfMemory || memoryError.test(detail ?? '') ? 'view.memory'
       : scene.missingFiles && detail === 'view.noGeometry' ? 'view.missingFiles'
       : localizedErrors.has(detail) ? detail : !detail && 'processFailed';
-    result = { ...(key ? { localized: { key } } : { error: detail }), missingFiles: scene.missingFiles };
+    result = { ...(key ? { localized: { key } } : { error: detail }), missingFiles: scene.missingFiles || key === 'view.missingFiles' };
   } finally {
     storage?.close();
     console.error = logError;

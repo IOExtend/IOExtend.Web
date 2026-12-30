@@ -15,7 +15,10 @@ using NwcIO.Model;
 using NwcIO.Scene;
 using PclIO;
 using PclIO.Export;
+using PclIO.Formats.Ept;
 using PclIO.Formats.Leica;
+using PclIO.Formats.Potree;
+using PclIO.Formats.Tiles3d;
 using PclIO.Scene;
 using PlaIO.Scene;
 using TdbIO;
@@ -33,29 +36,29 @@ internal static partial class Program
 
     /// <summary>Writes the model in a format that wwwroot/formats.js offers for it and returns what the engine reports.</summary>
     [JSExport]
-    internal static string Write(string path, string format, string output)
+    internal static string Write(string path, string format, string output, string[] selectedPaths)
     {
         var messages = (format, Path.GetExtension(path).ToLowerInvariant()) switch
         {
-            ("html" or "glb" or "obj" or "scene", _) => WriteScene(path, format, output),
+            ("html" or "glb" or "obj" or "scene", _) => WriteScene(path, format, output, selectedPaths),
             ("dxf", _) => WriteDrawing(path, output),
             (_, ".db1") => WriteTekla(path, format, output),
-            (_, ".nwf" or ".nwl") => WriteAssembly(path, format, output),
+            (_, ".nwf" or ".nwl") => WriteAssembly(path, format, output, selectedPaths),
             _ => WritePoints(path, format, output),
         };
         return string.Join('\n', messages.Distinct().Take(30));
     }
 
-    private static IEnumerable<string> WriteScene(string path, string format, string output)
+    private static IEnumerable<string> WriteScene(string path, string format, string output, string[] selectedPaths)
     {
         var options = new HtmlViewerOptions { Title = Path.GetFileNameWithoutExtension(path) };
-        var (viewer, diagnostics) = Read(path, options, format == "html");
+        var (viewer, diagnostics) = Read(path, options, format == "html", selectedPaths);
         if (string.IsNullOrEmpty(viewer.Scene.Title)) viewer.Scene.Title = options.Title;
 
         ReportScene(viewer.Scene.Elements.Count, viewer.Scene.Instances.Count, viewer.Scene.Geometries.Count,
             diagnostics.Count(d => d.Severity == SceneSeverity.Warning),
             diagnostics.Count(d => d.Severity == SceneSeverity.Error),
-            diagnostics.Any(d => d.Code is "missing-xref" or "NwfUnresolvedXref" or "missing-catalog"));
+            HasMissingFiles(path, diagnostics));
         if (viewer.Scene.Instances.Count == 0 && (format != "html" || viewer.Annotations.Count == 0)) throw NoGeometry();
 
         using var file = File.Create(output, BufferSize);
@@ -114,22 +117,24 @@ internal static partial class Program
         return [.. messages, .. database.Warnings];
     }
 
-    private static IEnumerable<string> WriteAssembly(string path, string format, string output)
+    private static IEnumerable<string> WriteAssembly(string path, string format, string output, string[] selectedPaths)
     {
-        var assembly = OpenAssembly(path);
+        var (assembly, diagnostics) = OpenAssembly(path, selectedPaths);
+        ReportScene(0, 0, 0, diagnostics.Count(d => d.Severity == SceneSeverity.Warning),
+            diagnostics.Count(d => d.Severity == SceneSeverity.Error), HasMissingFiles(path, diagnostics));
         using var file = File.Create(output, BufferSize);
         using var text = new StreamWriter(file);
         assembly.SaveIfc(text, new NwcIfcExportOptions
         {
             SchemaVersion = format == "ifc4" ? NwcIfcSchemaVersion.Ifc4 : NwcIfcSchemaVersion.Ifc2x3,
         });
-        return Diagnostics(assembly).Select(diagnostic => diagnostic.Message);
+        return diagnostics.Select(diagnostic => diagnostic.Message);
     }
 
     private static IEnumerable<string> WritePoints(string path, string format, string output)
     {
         var options = new PclReadOptions { MaxDegreeOfParallelism = 1 };
-        using var cloud = PclFile.Open(PointSource(path), options);
+        using var cloud = OpenPoints(path, options);
         using var file = File.Create(output, BufferSize);
         using var text = new StreamWriter(file) { NewLine = "\n" };
         long skipped = 0;
@@ -148,11 +153,11 @@ internal static partial class Program
         return skipped == 0 ? cloud.Warnings : [$"Skipped {skipped} points without finite coordinates.", .. cloud.Warnings];
     }
 
-    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) Read(string path, HtmlViewerOptions options, bool forViewer) =>
+    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) Read(string path, HtmlViewerOptions options, bool forViewer, string[] selectedPaths) =>
         Path.GetExtension(path).ToLowerInvariant() switch
         {
             ".nwd" => ReadNwd(path),
-            ".nwf" or ".nwl" => ReadAssembly(OpenAssembly(path)),
+            ".nwf" or ".nwl" => ReadAssembly(path, selectedPaths),
             ".ifc" or ".ifczip" => ReadIfc(path),
             ".dwg" => ReadDwg(path, options, forViewer),
             ".db1" => ReadTekla(path),
@@ -160,15 +165,21 @@ internal static partial class Program
             ".glb" => (GlbViewerImporter.Load(path), []),
             ".obj" => (ObjViewerImporter.Load(path), []),
             ".json" when !IsDataset(path) => (JsonViewerImporter.Load(path), []),
-            _ => ReadPoints(PointSource(path)),
+            _ => ReadPoints(path),
         };
 
     private static bool IsDataset(string path) =>
         Path.GetFileName(path).ToLowerInvariant() is "cloud.js" or "metadata.json" or "ept.json" or "tileset.json";
 
-    // The folder tells the engine the format of a dataset. From the manifest it would parse the first 8 KB, and the exception
-    // about a longer or a foreign one stops the AOT build of .NET 11 with "memory access out of bounds".
-    private static string PointSource(string path) => IsDataset(path) ? Path.GetDirectoryName(path)! : path;
+    // The generic probe can fail on long manifests in AOT. Opening the folder can select a different dataset.
+    private static PclDocument OpenPoints(string path, PclReadOptions? options = null) =>
+        Path.GetFileName(path).ToLowerInvariant() switch
+        {
+            "cloud.js" or "metadata.json" => PotreeDocument.Open(path, options),
+            "ept.json" => EptDocument.Open(path, options),
+            "tileset.json" => Tiles3dDocument.Open(path, options),
+            _ => PclFile.Open(path, options),
+        };
 
     private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadNwd(string path)
     {
@@ -177,25 +188,91 @@ internal static partial class Program
         return (new ViewerDocument(result.Document), [.. document.Diagnostics.Select(ToScene), .. result.Diagnostics]);
     }
 
-    private static NwcAssembly OpenAssembly(string path)
+    private static (NwcAssembly Assembly, IReadOnlyList<SceneDiagnostic> Diagnostics) OpenAssembly(string path, string[] selectedPaths)
     {
         var options = new NwcReaderOptions { KeepStreamCatalog = false };
-        if (Path.GetExtension(path).Equals(".nwf", StringComparison.OrdinalIgnoreCase)) return NwcAssembly.OpenNwf(path, options);
-        // A list is read only at the paths it states, and those are often of the computer it was saved on.
+        if (Path.GetExtension(path).Equals(".nwf", StringComparison.OrdinalIgnoreCase))
+        {
+            var federation = NwcAssembly.OpenNwf(path, options);
+            return (federation, [.. Diagnostics(federation)]);
+        }
+
+        // Unlike the mount's lookup for NWF and DWG, NWL needs to distinguish a stated path from a moved name.
+        // Use the selected paths, not File.Exists, so the reader gets the same spelling for aliases of one file.
+        var exactPaths = new HashSet<string>(selectedPaths, StringComparer.Ordinal);
+        var byPath = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var byName = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var selected in selectedPaths)
+        {
+            var normalized = selected.Normalize();
+            if (!byPath.TryAdd(normalized, selected)) byPath[normalized] = null;
+            var name = Path.GetFileName(normalized);
+            if (!byName.TryAdd(name, selected)) byName[name] = null;
+        }
+
         var folder = Path.GetDirectoryName(path)!;
-        var models = File.ReadLines(path).Select(line => line.Trim().Replace('\\', '/')).Where(line => line.Length > 0)
-            .Select(line => Path.Combine(folder, line))
-            .Select(model => File.Exists(model) ? model : Path.Combine(folder, Path.GetFileName(model)));
+        var models = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var diagnostics = new List<SceneDiagnostic>();
+        foreach (var raw in File.ReadLines(path))
+        {
+            var line = Environment.ExpandEnvironmentVariables(raw.Trim()).Replace('\\', '/');
+            if (line.Length == 0) continue;
+            var model = Resolve(line);
+            if (model is null) diagnostics.Add(new(SceneSeverity.Warning, "NwfUnresolvedXref", $"NWL entry not found: {raw.Trim()}"));
+            else if (seen.Add(model)) models.Add(model);
+        }
+
+        if (models.Count == 0 && diagnostics.Count != 0) throw new InvalidDataException("view.missingFiles");
         var list = Path.Combine(Path.GetTempPath(), Path.GetFileName(path));
         File.WriteAllLines(list, models);
-        return NwcAssembly.OpenNwl(list, options);
+        try
+        {
+            var assembly = NwcAssembly.OpenNwl(list, options);
+            // A native entry appends '.nwc' inside NwcIO, even if the mounted cache has a differently cased suffix.
+            var unique = assembly.Models.DistinctBy(model =>
+                model.GetLoadedPath() is { } loaded ? CanonicalPath(loaded) ?? loaded : null, StringComparer.Ordinal).ToArray();
+            var resolved = unique.Length == assembly.Models.Count ? assembly : NwcAssembly.Create(assembly.Name, unique);
+            diagnostics.AddRange(resolved.Models.SelectMany(model => model.Diagnostics).Concat(assembly.Diagnostics).Select(ToScene));
+            return (resolved, diagnostics);
+        }
+        catch (FileNotFoundException error) when (error.FileName == list && diagnostics.Count != 0)
+        {
+            throw new InvalidDataException("view.missingFiles", error);
+        }
+        finally { File.Delete(list); }
+
+        string? CanonicalPath(string spelling) => exactPaths.Contains(spelling) ? spelling : byPath.GetValueOrDefault(spelling.Normalize());
+
+        string? Resolve(string line)
+        {
+            var stated = Path.GetFullPath(line, folder);
+            var name = Path.GetFileName(stated);
+            var extension = Path.GetExtension(name).ToLowerInvariant();
+            if (extension is ".nwl" or ".nwf") return stated; // Nested lists are reported as skipped by NwcIO.
+            if (CanonicalPath(stated) is { } exact) return exact;
+            // Keep the native extension so OpenNwl checks whether the cache was made from this source.
+            bool mayUseCache = extension is not ("" or ".nwc" or ".nwd");
+            var cache = mayUseCache ? Path.ChangeExtension(stated, ".nwc") : null;
+            if (cache is not null && byPath.ContainsKey(cache.Normalize()))
+                return CanonicalPath(cache) is { } beside ? Path.ChangeExtension(beside, extension) : null;
+            if (byName.TryGetValue(name.Normalize(), out var moved)) return moved;
+            if (cache is not null && byName.GetValueOrDefault(Path.GetFileName(cache).Normalize()) is { } movedCache)
+                return Path.ChangeExtension(movedCache, extension);
+            return null;
+        }
     }
 
-    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadAssembly(NwcAssembly assembly)
+    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadAssembly(string path, string[] selectedPaths)
     {
+        var (assembly, diagnostics) = OpenAssembly(path, selectedPaths);
         var result = NwcSceneReader.Read(assembly);
-        return (new ViewerDocument(result.Document), [.. Diagnostics(assembly), .. result.Diagnostics]);
+        return (new ViewerDocument(result.Document), [.. diagnostics, .. result.Diagnostics]);
     }
+
+    private static bool HasMissingFiles(string path, IReadOnlyList<SceneDiagnostic> diagnostics) =>
+        diagnostics.Any(d => d.Code is "missing-xref" or "NwfUnresolvedXref" or "missing-catalog"
+            || Path.GetExtension(path).Equals(".nwl", StringComparison.OrdinalIgnoreCase) && d.Code == "NwfCacheMissing");
 
     private static IEnumerable<SceneDiagnostic> Diagnostics(NwcAssembly assembly) =>
         assembly.Models.SelectMany(model => model.Diagnostics).Concat(assembly.Diagnostics).Select(ToScene);
@@ -308,7 +385,7 @@ internal static partial class Program
 
     private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadPoints(string path)
     {
-        using var cloud = PclFile.Open(path);
+        using var cloud = OpenPoints(path);
         long count = (cloud as LgsxDocument)?.GetEncodedPointCount() ?? cloud.TotalPointCount;
         bool showIntensity = cloud.Kind is PclFileKind.LeicaLgsx or PclFileKind.LeicaLgs;
         var colors = new Dictionary<int, List<byte>>();

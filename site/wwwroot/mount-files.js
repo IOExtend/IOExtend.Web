@@ -12,21 +12,34 @@ export function mountFiles(fs, files, onRead, findAnywhere) {
 
   // Models made on Windows spell the names of their files in any case, and an assembly or a drawing can keep the paths
   // of the computer it was saved on.
-  function find(entries, name) {
-    const wanted = fold(name);
-    const node = entries.get(wanted) ?? (findAnywhere && byName.get(wanted));
+  function find({ exact, folded }, name) {
     // While the files are being added, a similar name must not lead to a file that is already there.
-    if (mounted && node) return node;
+    if (mounted) {
+      const direct = exact.get(name);
+      if (direct) return direct;
+      const wanted = fold(name);
+      // An ambiguous local name is not a reason to search elsewhere.
+      const node = folded.has(wanted) ? folded.get(wanted) : findAnywhere && byName.get(wanted);
+      if (node) return node;
+    }
     throw new fs.ErrnoError(44);
   }
 
   function register(path, node) {
-    folders.get(path.slice(0, path.lastIndexOf('/')))?.set(fold(node.name), node);
+    const entries = folders.get(path.slice(0, path.lastIndexOf('/')));
+    if (!entries) return;
+    entries.exact.set(node.name, node);
+    registerFolded(entries.folded, node);
+  }
+
+  function registerFolded(index, node) {
+    const name = fold(node.name);
+    index.set(name, index.has(name) ? undefined : node);
   }
 
   function addFolder(path) {
     if (folders.has(path)) return;
-    const entries = new Map();
+    const entries = { exact: new Map(), folded: new Map() };
     fs.mkdirTree(path);
     const { node } = fs.lookupPath(path);
     node.node_ops = { ...node.node_ops, lookup: (_, name) => find(entries, name) };
@@ -43,8 +56,7 @@ export function mountFiles(fs, files, onRead, findAnywhere) {
     node.usedBytes = file.size;
     node.atime = node.mtime = node.ctime = file.lastModified;
     register(target, node);
-    const name = fold(node.name);
-    byName.set(name, byName.has(name) ? undefined : node);
+    registerFolded(byName, node);
     let read;
     let streams = 0;
     node.stream_ops = { ...node.stream_ops,
