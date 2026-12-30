@@ -134,6 +134,10 @@ jobs:
           trap "kill $!" EXIT
           curl --silent --fail --output /dev/null --retry 10 --retry-connrefused http://127.0.0.1:8976/
           NODE_PATH="$PWD/browser/node_modules" node web/site/published-smoke.cjs http://127.0.0.1:8976/
+          # No file the site ships holds a family with a program, so the test of the export's writer makes one.
+          IOEXTEND_FAMILY_HTML="$GITHUB_WORKSPACE/family.html" dotnet test web/site/tests/IOExtend.Web.Tests \
+            "-p:IOViewerSource=$GITHUB_WORKSPACE/ioviewer"
+          NODE_PATH="$PWD/browser/node_modules" node web/site/family-export-smoke.cjs family.html
       - uses: actions/upload-artifact@v7
         with:
           name: site

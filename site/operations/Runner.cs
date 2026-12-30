@@ -10,8 +10,6 @@ using OpenMcdf;
 #endif
 #if MODEL_EXPORT
 using IOScene;
-using IOScene.Formats;
-using IOViewer.Exporters;
 using IOViewer.Model;
 using NwcIO.Scene;
 using RvtIO.Scene;
@@ -422,44 +420,13 @@ internal static partial class Runner
         if (!batch)
         {
             ReportProgress("encode", 0, 0);
-            WriteScene(document, args[1]);
+            SceneFiles.Write(document, args[1]);
             return JsonSerializer.Serialize(new { exitCode = 0, diagnostics, output = "" });
         }
 
-        var outputErrors = new string?[args.Length - 1];
-        for (int i = 0; i < outputErrors.Length; i++)
-        {
-            ReportProgress("encode", i, outputErrors.Length);
-            try { WriteScene(document, args[i + 1]); }
-            catch (Exception error) { outputErrors[i] = error.GetBaseException().Message; }
-        }
+        var outputErrors = SceneFiles.WriteEach(document, args[1..],
+            (completed, total) => ReportProgress("encode", completed, total));
         return JsonSerializer.Serialize(new { exitCode = 0, diagnostics, output = "", outputErrors });
-    }
-
-    private static void WriteScene(ViewerDocument document, string output)
-    {
-        // A family with a program writes its types to HTML even when its saved geometry is hidden. GLB and OBJ need geometry.
-        bool typesOnly = Path.GetExtension(output) == ".html" && document.FamilyTypes?.Program is not null;
-        if (document.Scene.Instances.Count == 0 && !typesOnly)
-            throw new InvalidDataException("The model has no geometry to export.");
-        // Each file write crosses into JavaScript and may write directly to OPFS.
-        const int bufferSize = 64 * 1024;
-        using var stream = File.Create(output, bufferSize);
-        switch (Path.GetExtension(output))
-        {
-            case ".glb":
-                GlbSceneWriter.Write(document.Scene, stream);
-                break;
-            case ".obj":
-                using (var writer = new StreamWriter(stream, encoding: null, bufferSize: bufferSize))
-                    ObjSceneWriter.Write(document.Scene, writer);
-                break;
-            case ".html":
-                HtmlViewerExporter.Export(document, stream);
-                break;
-            default:
-                throw new ArgumentException("Неизвестный формат экспорта.");
-        }
     }
 
     private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
