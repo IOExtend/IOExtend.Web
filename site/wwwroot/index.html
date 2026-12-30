@@ -70,7 +70,7 @@
         <h1 data-i18n="drop">Перетащите модель</h1>
         <ul class="viewer-formats" aria-label="Поддерживаемые форматы" data-i18n="supported" data-i18n-attr="aria-label">
           <li><code>.rvt</code> <code>.rfa</code> Revit</li>
-          <li><code>.nwc</code> <code>.nwd</code> <code>.nwf</code> Navisworks</li>
+          <li><code>.nwc</code> <code>.nwd</code> <code>.nwf</code> <code>.nwl</code> Navisworks</li>
           <li><code>.ifc</code> <code>.ifczip</code> IFC</li>
           <li><code>.dwg</code> AutoCAD</li>
           <li><code>.db1</code> Tekla Structures</li>
@@ -104,9 +104,15 @@
           <h2 data-i18n="sourceFile">Исходный файл</h2>
           <div id="operation-drop" class="operation-drop">
             <input id="operation-input" type="file" hidden>
+            <input id="operation-folder" type="file" webkitdirectory hidden>
             <p id="operation-file" class="file-name">Перетащите модель сюда</p>
             <p id="operation-accept" class="operation-hint"></p>
-            <button id="choose-operation" type="button" class="secondary">Выбрать файл</button>
+            <select id="operation-model" aria-label="Найдено несколько моделей. Выберите, какую открыть." data-i18n="chooseModel" data-i18n-attr="aria-label" hidden></select>
+            <div class="operation-choose">
+              <button id="choose-operation" type="button" class="secondary">Выбрать файл</button>
+              <button id="choose-operation-folder" type="button" class="secondary" data-i18n="chooseFolder">Выбрать папку</button>
+              <button id="show-operation-tile-files" type="button" class="secondary" data-i18n="showTileFiles" aria-controls="operation-model" hidden>Показать вложенные наборы 3D Tiles и файлы GLB и PNTS</button>
+            </div>
           </div>
         </div>
         <div class="operation-settings">

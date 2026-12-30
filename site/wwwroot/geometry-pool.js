@@ -176,6 +176,7 @@ export async function createGeometryPool(capacity, binary, useReaderRuntime = fa
   return {
     configure: (schema, includeDetailLevels) => configure({ schema, includeDetailLevels }),
     configureNames: (nameIds, namesAndCaptionsOnly) => configure({ nameIds, namesAndCaptionsOnly }),
+    configureRecords: recordIds => configure({ recordIds }),
     submit(bytes, scanNames = false) {
       if (scanNames && bytes.length > nameInputLimit) return -1;
       if (stopped) return -1;
@@ -307,6 +308,7 @@ export function createGeometryBridge(builder, capacity, useReaderRuntime = false
         nameStart = pool.stats();
         return pool.configureNames(ids, namesAndCaptionsOnly);
       },
+      recordScanConfigure: ids => heapView ? pool?.configureRecords(ids) ?? false : false,
       nameSubmit(address, length) {
         if (!pool || !heapView) return -1;
         const start = address >>> 0;

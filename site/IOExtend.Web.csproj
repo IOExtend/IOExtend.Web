@@ -18,8 +18,7 @@
     <RvtIOProgressSource Condition="'$(RvtIOProgressSource)' == ''">../RvtIO</RvtIOProgressSource>
     <DefineConstants Condition="'$(RvtIOPartitionScratch)' != 'false'">$(DefineConstants);RVT_PARTITION_SCRATCH</DefineConstants>
     <DefineConstants Condition="'$(_BuildPagedViewer)' == 'true'">$(DefineConstants);LOCAL_MESH_PAGES</DefineConstants>
-    <DefineConstants Condition="'$(IOExtendEarlyGeometry)' == 'true'">$(DefineConstants);EARLY_RVT_GEOMETRY</DefineConstants>
-    <DefaultItemExcludes>$(DefaultItemExcludes);operations/**;scene-reader/**;tests/**;wwwroot/paged-viewer.html;wwwroot/paged-storage.js</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);operations/**;scene-reader/**;tests/**;native-aot/**;wwwroot/paged-viewer.html;wwwroot/paged-storage.js</DefaultItemExcludes>
     <DefaultItemExcludes Condition="'$(IOExtendThreaded)' != 'true'">$(DefaultItemExcludes);wwwroot/thread-isolation.js</DefaultItemExcludes>
   </PropertyGroup>
   <PropertyGroup Condition="'$(IOExtendAot)' == 'true'">
@@ -51,7 +50,7 @@
     <Compile Include="operations/SourceGeometry.cs" Condition="'$(RvtIOPartitionScratch)' != 'false'" />
     <Content Include="parallel/reader-decoders.js" Link="wwwroot/reader-decoders.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="'$(IOExtendParallelReader)' == 'true'" />
     <Content Include="parallel/partition-inflate.js;parallel/partition-inflate-worker.js" Link="wwwroot/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <PackageReference Include="IOViewer" Version="0.3.1" Condition="'$(IOViewerSource)' == ''" />
+    <PackageReference Include="IOViewer" Version="0.4.5" Condition="'$(IOViewerSource)' == ''" />
     <ProjectReference Include="$(IOViewerSource)/src/IOViewer/IOViewer.csproj" Condition="'$(IOViewerSource)' != ''" />
     <ProjectReference Include="$(RvtIOProgressSource)/src/RvtIO.Scene/RvtIO.Scene.csproj" />
     <PackageReference Include="NwcIO.Scene" Version="0.17.0" Condition="'$(IOExtendFastReader)' != 'true'" />
@@ -61,6 +60,16 @@
     <Exec Command="node &quot;$(MSBuildProjectDirectory)/build-paged-viewer.mjs&quot; &quot;$(IOViewerSource)&quot;" />
   </Target>
   <Target Name="PrepareWebRelease" AfterTargets="Publish">
+    <!-- The reader that native-aot/IOExtend.Reader.csproj compiled replaces the Mono runtime of this project. -->
+    <ItemGroup Condition="'$(IOExtendNativeReader)' != ''">
+      <_NativeReader Include="$(IOExtendNativeReader)/dotnet*.js;$(IOExtendNativeReader)/dotnet.native.wasm" />
+    </ItemGroup>
+    <Error Condition="'$(IOExtendNativeReader)' != '' and '$(IOExtendThreaded)' == 'true'"
+           Text="IOExtendNativeReader is single-threaded and cannot be combined with IOExtendThreaded." />
+    <Error Condition="'$(IOExtendNativeReader)' != '' and !Exists('$(IOExtendNativeReader)/dotnet.native.wasm')"
+           Text="IOExtendNativeReader must name the folder with the compiled reader." />
+    <RemoveDir Directories="$(PublishDir)wwwroot/_framework" Condition="'$(IOExtendNativeReader)' != ''" />
+    <Copy SourceFiles="@(_NativeReader)" DestinationFolder="$(PublishDir)wwwroot/_framework" Condition="'$(IOExtendNativeReader)' != ''" />
     <Exec Condition="'$(IOExtendFallbackSite)' == ''"
           Command="node &quot;$(MSBuildProjectDirectory)/prepare-web-release.mjs&quot; &quot;$(PublishDir)wwwroot&quot;" />
     <Exec Condition="'$(IOExtendFallbackSite)' != ''"
@@ -85,11 +94,11 @@
       <_RvtGcParams Condition="'$(_UsePooledGc)' == 'true' and '$(IOExtendFastReader)' == 'true'">soft-heap-limit=2048m,nursery-size=64m</_RvtGcParams>
       <_UseThreads>false</_UseThreads>
       <_UseThreads Condition="'$(WasmEnableThreads)' == 'true'">true</_UseThreads>
-      <_EarlyGeometry>false</_EarlyGeometry>
-      <_EarlyGeometry Condition="'$(IOExtendEarlyGeometry)' == 'true' and '$(_BuildPagedViewer)' == 'true' and '$(RvtIOPartitionScratch)' != 'false'">true</_EarlyGeometry>
+      <_NativeAot>false</_NativeAot>
+      <_NativeAot Condition="'$(IOExtendNativeReader)' != ''">true</_NativeAot>
     </PropertyGroup>
     <MakeDir Directories="$(IntermediateOutputPath)" />
-    <WriteLinesToFile File="$(_ReaderProfile)" Lines="export const pooledGc = $(_UsePooledGc);export const threaded = $(_UseThreads);export const rvtGcParams = '$(_RvtGcParams)';export const earlyGeometry = $(_EarlyGeometry);$(_DecoderExport)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="$(_ReaderProfile)" Lines="export const pooledGc = $(_UsePooledGc);export const threaded = $(_UseThreads);export const rvtGcParams = '$(_RvtGcParams)';export const nativeAot = $(_NativeAot);$(_DecoderExport)" Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
       <Content Include="$(_ReaderProfile)" Link="wwwroot/reader-profile.js"
                CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

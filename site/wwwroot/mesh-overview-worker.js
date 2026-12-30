@@ -1,9 +1,9 @@
-import { buildOverviewPage, overviewReady } from './paged-storage.js';
+import { buildWorkerPage, overviewReady } from './paged-storage.js';
 
-self.onmessage = async ({ data: { mesh, bounds } }) => {
+self.onmessage = async ({ data }) => {
   try {
     await overviewReady;
-    const page = buildOverviewPage(mesh, bounds);
+    const page = buildWorkerPage(data);
     self.postMessage({ page }, [page.packed.buffer]);
   } catch (error) {
     self.postMessage({ error: error.message });

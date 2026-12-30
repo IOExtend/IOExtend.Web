@@ -12,7 +12,8 @@ internal static partial class Program
     private const string WallGeometryMode = "";
     private const string ParameterMode = "parameters";
     private static Func<byte[], byte[]>? decodeGeometry;
-    private static BrowserNameScan.Worker? nameWorker;
+    private delegate byte[] ChunkScan(ReadOnlySpan<byte> chunk);
+    private static ChunkScan? scanChunk;
 
     [JSExport]
     internal static void EnableSourceGeometryQueue(int capacity)
@@ -31,7 +32,9 @@ internal static partial class Program
     }
 
     [JSExport]
-    internal static void ConfigureSourceGeometryWorker(string? schema, bool includeDetailLevels) =>
+    internal static void ConfigureSourceGeometryWorker(string? schema, bool includeDetailLevels)
+    {
+        scanChunk = null;
         decodeGeometry = schema switch
         {
             null => BrowserPendingGeometry.DecodeWorkerBatch,
@@ -39,6 +42,7 @@ internal static partial class Program
             WallGeometryMode => RvtFileReader.DecodeBrowserWallGeometryPacket,
             _ => new BrowserSourceGeometry.Worker(TfSchemaReader.ReadJson(schema), includeDetailLevels).Decode,
         };
+    }
 
     [JSExport]
     internal static byte[] DecodeSourceGeometryPacket(byte[] input) =>
@@ -52,18 +56,26 @@ internal static partial class Program
         BrowserNameScan.IndexedQueueFactory = (ids, namesAndCaptionsOnly) =>
             ConfigureNameQueue(ids, namesAndCaptionsOnly)
                 ? new NameQueue(capacity) : null;
+        BrowserRecordScan.QueueFactory = ids => ConfigureRecordQueue(ids) ? new NameQueue(capacity, keepPool: true) : null;
     }
 
     [JSExport]
     internal static void ConfigureSourceNameWorker(byte[] ids, bool namesAndCaptionsOnly)
     {
         decodeGeometry = null;
-        nameWorker = BrowserNameScan.Worker.FromIndex(ids, namesAndCaptionsOnly);
+        scanChunk = BrowserNameScan.Worker.FromIndex(ids, namesAndCaptionsOnly).Scan;
+    }
+
+    [JSExport]
+    internal static void ConfigureSourceRecordWorker(byte[] ids)
+    {
+        decodeGeometry = null;
+        scanChunk = new BrowserRecordScan.Worker(ids).Scan;
     }
 
     [JSExport]
     internal static byte[] ScanSourceNames(byte[] input) =>
-        (nameWorker ?? throw new InvalidOperationException("The name worker has no element index.")).Scan(input);
+        (scanChunk ?? throw new InvalidOperationException("The name worker has no element index."))(input);
 
     // The pool takes finished replies out of its slots and holds packets that wait for a worker, so a consumer can have
     // this many packets outstanding for each worker.
@@ -95,7 +107,7 @@ internal static partial class Program
         }
     }
 
-    private sealed class NameQueue(int capacity) : BrowserNameScan.IQueue
+    private sealed class NameQueue(int capacity, bool keepPool = false) : BrowserNameScan.IQueue
     {
         public int Capacity { get; } = capacity * QueueDepth;
 
@@ -106,7 +118,11 @@ internal static partial class Program
         }
 
         public byte[] Collect(int ticket) => CollectNameChunk(ticket);
-        public void Dispose() => StopNameQueue();
+        public void Dispose()
+        {
+            // The same workers recover geometry after the records.
+            if (!keepPool) StopNameQueue();
+        }
     }
 
     [JSImport("geometryConfigure", "operation")]
@@ -132,6 +148,9 @@ internal static partial class Program
 
     [JSImport("nameConfigure", "operation")]
     private static partial bool ConfigureNameQueue(byte[] ids, bool namesAndCaptionsOnly);
+
+    [JSImport("recordScanConfigure", "operation")]
+    private static partial bool ConfigureRecordQueue(byte[] ids);
 
     [JSImport("nameSubmit", "operation")]
     private static partial int SubmitNameChunk(int address, int length);

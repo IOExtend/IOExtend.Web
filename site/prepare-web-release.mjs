@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { cp, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { downgradeProfiles } from './wwwroot/revit-versions.js';
@@ -17,7 +17,7 @@ const root = resolve(destination);
 const template = await readFile(new URL('./wwwroot/index.html', import.meta.url), 'utf8');
 const entries = [
   'site.css', 'operations.css', 'site.js', 'operations.js', 'i18n.js', 'locale.js', 'translations.js',
-  'formats.js', 'reader.js', 'reader-host.js', 'reader-profile.js', 'input-reader.js', 'reader-scratch.js', 'relaxed-gc.js', 'viewer-theme.js',
+  'formats.js', 'reader.js', 'reader-host.js', 'reader-profile.js', 'input-reader.js', 'read-ahead.js', 'read-ahead-worker.js', 'scratch-writer.js', 'scratch-writer-worker.js', 'reader-scratch.js', 'element-properties.js', 'relaxed-gc.js', 'native-aot-gc.js', 'viewer-theme.js',
   'viewer-page.js', 'dropped-files.js', 'scene-reader.js', 'mount-files.js',
   'partition-inflate.js', 'partition-inflate-worker.js',
   'export-worker.js', 'downgrade-worker.js', 'operation-worker.js', 'operation-result-storage.js', 'scratch-directory.js',
@@ -70,6 +70,7 @@ if (optional[1]) {
   })) entries.push(overviewWorker);
 }
 
+const runtimeImport = /from '\.\.\/\.\.\/_framework\/((?:[0-9a-f]{24}\/dotnet|dotnet\.[0-9a-f]{24})\.js)'/;
 const runtimeImports = {
   'reader.js': './_framework/dotnet.js',
   'export-worker.js': './model-export/_framework/dotnet.js',
@@ -82,7 +83,10 @@ const runtimeImports = {
   ...(withRecordWorkers ? { 'downgrade-record-worker.js': './revit-downgrade/_framework/dotnet.js' } : {}),
 };
 const loaders = new Map();
+if (/^export const nativeAot = true;?$/m.test(await readFile(join(root, 'reader-profile.js'), 'utf8')))
+  loaders.set('./_framework/dotnet.js', await versionNativeReader());
 for (const specifier of new Set(Object.values(runtimeImports))) {
+  if (loaders.has(specifier)) continue;
   const name = specifier.slice(2);
   const bytes = await readFile(join(root, name)).catch(error => {
     if (error.code === 'ENOENT' && name.includes('/_framework/')) return null;
@@ -135,10 +139,33 @@ const html = template.replace(/(href|src)="\.\/([^"]+)"/g, (_, attribute, name) 
   return `${attribute}="./${revision}/${name}"`;
 });
 
+// The files of this runtime import each other by fixed names, so their folder carries the fingerprint.
+async function versionNativeReader() {
+  const framework = join(root, '_framework');
+  const found = await readdir(framework, { withFileTypes: true });
+  const names = found.filter(entry => entry.isFile()).map(entry => entry.name).sort();
+  if (!names.length) {
+    // The operations are added to a site that is prepared already, and prepared again.
+    const versions = found.filter(entry => /^[0-9a-f]{24}$/.test(entry.name));
+    if (versions.length !== 1) throw new Error('Expected one version of the native reader.');
+    return `_framework/${versions[0].name}/dotnet.js`;
+  }
+  const files = await Promise.all(names.map(async name => [name, await readFile(join(framework, name))]));
+  const hash = createHash('sha256');
+  for (const [name, bytes] of files) hash.update(`${name}\0${bytes.length}\0`).update(bytes);
+  const directory = '_framework/' + hash.digest('hex').slice(0, 24);
+  await mkdir(join(root, directory), { recursive: true });
+  for (const [name, bytes] of files) {
+    await rename(join(framework, name), join(root, directory, name));
+    await writeAsset(join(root, directory, name), bytes);
+  }
+  return directory + '/dotnet.js';
+}
+
 async function writeAsset(path, bytes) {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, bytes);
-  if (/\.(?:css|js|html)$/.test(path)) {
+  if (/\.(?:css|js|html|wasm)$/.test(path)) {
     await Promise.all([
       writeFile(path + '.br', brotliCompressSync(bytes)),
       writeFile(path + '.gz', gzipSync(bytes)),
@@ -152,8 +179,12 @@ async function readReaderModules(ui) {
   if (parallelProfile.test(await readFile(join(ui, 'reader-profile.js'), 'utf8'))) dependencies.push('reader-decoders.js');
   if (reader.includes("from './input-reader.js'")) dependencies.push('input-reader.js');
   if (reader.includes("from './viewer-page.js'")) dependencies.push('viewer-page.js');
+  if (reader.includes("from './read-ahead.js'")) dependencies.push('read-ahead.js', 'read-ahead-worker.js');
+  if (reader.includes("from './scratch-writer.js'")) dependencies.push('scratch-writer.js', 'scratch-writer-worker.js');
   if (reader.includes("from './reader-scratch.js'")) dependencies.push('reader-scratch.js');
+  if (reader.includes("from './element-properties.js'")) dependencies.push('element-properties.js');
   if (reader.includes("from './relaxed-gc.js'")) dependencies.push('relaxed-gc.js');
+  if (reader.includes("from './native-aot-gc.js'")) dependencies.push('native-aot-gc.js');
   if (reader.includes("import('./partition-inflate.js')"))
     dependencies.push('partition-inflate.js', 'partition-inflate-worker.js');
   const modules = await Promise.all(dependencies.map(async name => [name, await readFile(join(ui, name))]));
@@ -168,7 +199,7 @@ async function installFastReader(source) {
   if (!/^export const threaded = false;?$/m.test(modules.get('reader-profile.js').toString('utf8')))
     throw new Error('The fast reader must use the single-threaded coordinator.');
   const loader = modules.get('reader.js').toString('utf8')
-    .match(/from '\.\.\/\.\.\/_framework\/(dotnet\.[0-9a-f]{24}\.js)'/)?.[1];
+    .match(runtimeImport)?.[1];
   if (!loader) throw new Error('The fast reader is missing its versioned runtime import.');
   await readFile(join(source, '_framework', loader));
   const directory = 'fast-reader/' + revision;
@@ -215,8 +246,10 @@ async function installFallback(source) {
   const directory = `fallback/${revision}`;
   const ui = `${directory}/ui/${revision}`;
   const modules = await readReaderModules(join(root, ui));
+  if (paged && !modules.has('element-properties.js'))
+    throw new Error('Build the fallback reader from the sources of this release.');
   const loader = modules.get('reader.js').toString('utf8')
-    .match(/from '\.\.\/\.\.\/_framework\/(dotnet\.[0-9a-f]{24}\.js)'/)?.[1];
+    .match(runtimeImport)?.[1];
   if (!loader) throw new Error('The fallback reader is missing its versioned runtime import.');
   await readFile(join(root, directory, '_framework', loader));
   if (source) await writeFile(manifest, JSON.stringify(configuration));

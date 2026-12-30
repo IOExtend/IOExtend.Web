@@ -1,6 +1,6 @@
 import { formatNumber, lang, localize, message, setupLanguage, t } from './i18n.js';
 import { distinctDroppedPaths, droppedFiles } from './dropped-files.js';
-import { canView, findModels, isRevit, needsFolder, usesMainReader, viewerFormats } from './formats.js';
+import { canView, extensionOf, findModels, isRevit, needsFolder, usesMainReader, viewerFormats } from './formats.js';
 import { isModelSelectionLocked, selectModelFile, sourceGeometryWorkers } from './operations.js';
 import * as readerProfile from './reader-profile.js';
 import { cleanAbandonedScratch, createScratch, disposeScratch } from './scratch-directory.js';
@@ -34,8 +34,6 @@ let viewer = document.querySelector('#viewer');
 const readerStartupTimeout = 60_000;
 const fastOpenIdleTimeout = 25_000;
 const fastReaderMaxBytes = 50 * 1024 * 1024;
-const earlyGeometryEnabled = readerProfile.earlyGeometry === true &&
-  new URLSearchParams(location.search).get('early-rvt') !== '0';
 const fastReaderSupported = fastReader && navigator.deviceMemory >= 8 && navigator.hardwareConcurrency >= 5;
 const useViewerIsolation = threaded || fastReaderSupported || readerProfile.recordWorkers === true ||
   sourceGeometryWorkers > 0 && readerProfile.parallelSourceGeometry === true;
@@ -115,7 +113,6 @@ function showProgress(open, { percent, key, completed, total, level, label }) {
   openingMeter.value = Math.max(openingMeter.value, percent);
   workspace.style.setProperty('--opened', `${openingMeter.value}%`);
   percentLabel.textContent = `≈ ${openingMeter.value}%`;
-  const earlyVisible = open.preview?.visible;
   showStatus(() => {
     const options = { maximumFractionDigits: 1 };
     const values = {
@@ -124,7 +121,7 @@ function showProgress(open, { percent, key, completed, total, level, label }) {
       level: formatNumber(level ?? 0),
     };
     const withCount = total > 0 && ['view.decodeFound', 'view.wallGeometry', 'view.decodeGeometry'].includes(key);
-    return [earlyVisible && t('view.earlyGeometry'), open.recovering && t('view.fallback'), key ? t(key, values) : label,
+    return [open.recovering && t('view.fallback'), key ? t(key, values) : label,
       withCount && t('count', values), open.file.name].filter(Boolean).join(' · ');
   });
 }
@@ -139,12 +136,12 @@ function runWorker(open, path, data, startupTimeout, idleTimeout) {
     let worker;
     try { worker = new Worker(new URL(path, import.meta.url), { type: 'module' }); }
     catch (error) { reject(failed(error)); return; }
-    function settle(callback, value) {
+    function settle(callback, value, keepWorker = false) {
       clearTimeout(startup);
       clearTimeout(inactivity);
       signal.removeEventListener('abort', abort);
       worker.onmessage = worker.onmessageerror = worker.onerror = null;
-      worker.terminate();
+      if (!keepWorker) worker.terminate();
       callback(value);
     }
     const abort = () => settle(reject, signal.reason);
@@ -168,23 +165,57 @@ function runWorker(open, path, data, startupTimeout, idleTimeout) {
         showProgress(open, progress);
         return;
       }
-      if (result?.earlyHtml) {
-        void showEarlyGeometry(open, result.earlyHtml);
-        return;
-      }
       if (result?.error || result?.localized)
         settle(reject, Object.assign(new Error(result.error), {
           localized: result.localized, retryable: result.retryable, restartStrict: result.restartStrict,
           missingFiles: result.missingFiles,
         }));
-      else if (result?.html || result?.triangles || result?.files) settle(resolve, result);
+      else if (result?.html || result?.files) settle(resolve, result);
+      else if (result?.triangles) {
+        // The model can be shown. The worker goes on with the properties of its elements.
+        settle(resolve, result, true);
+        followProperties(open, worker);
+      }
     };
     const timedOut = () => settle(reject, failed());
     const startup = startupTimeout && setTimeout(timedOut, startupTimeout);
     let inactivity = idleTimeout && setTimeout(timedOut, idleTimeout);
-    try { worker.postMessage(data); }
+    try { worker.postMessage(data, data.cluster?.blocks ?? []); }
     catch (error) { settle(reject, error); }
   });
+}
+
+let strictReader = false;
+function followProperties({ scratch, started }, worker) {
+  scratch.reader = worker;
+  let stop;
+  scratch.properties = new Promise((resolve, reject) => {
+    function finish(callback, value) {
+      worker.terminate();
+      scratch.reader = undefined;
+      scratch.stopProperties = undefined;
+      scratch.directory.removeEntry('triangles').catch(error => console.debug('IOExtend scratch', error.message));
+      callback(value);
+    }
+    stop = () => finish(reject, new Error('The properties were stopped.'));
+    worker.onerror = worker.onmessageerror = event => {
+      event.preventDefault();
+      finish(reject, new Error('The reader stopped before the properties were complete.'));
+    };
+    worker.onmessage = async ({ data }) => {
+      if (data?.progress) return;
+      // The message asks to open the file again, and the relaxed collector would run out of memory again.
+      if (data?.restartStrict) strictReader = true;
+      try {
+        if (!data?.properties) throw new Error(data?.error ?? data?.localized?.key);
+        const handle = await scratch.directory.getFileHandle('properties');
+        finish(resolve, { file: await handle.getFile(), index: data.properties });
+        performance.measure('ioextend:properties', { start: started });
+      } catch (error) { finish(reject, error); }
+    };
+  });
+  scratch.stopProperties = stop;
+  scratch.properties.catch(() => {});
 }
 
 async function prepareScratch(open) {
@@ -252,39 +283,6 @@ function stageFrame(open, files, deadline) {
   });
 }
 
-async function showEarlyGeometry(open, html) {
-  if (opening !== open || open.preview || !viewer.hidden || open.frame) return;
-  const preview = { controller: new AbortController(), url: URL.createObjectURL(html) };
-  open.preview = preview;
-  try {
-    const frame = await stageFrame(preview, undefined, 15_000);
-    if (opening !== open || open.preview !== preview || open.frame) {
-      if (open.preview === preview) dismissEarlyGeometry(open);
-      return;
-    }
-    preview.visible = true;
-    frame.classList.remove('viewer-loading');
-    frame.inert = false;
-    dropArea.hidden = true;
-    const previous = statusText;
-    showStatus(() => [t('view.earlyGeometry'), previous?.()].filter(Boolean).join(' · '));
-    performance.measure('ioextend:preview-first-frame', { start: open.started });
-  } catch (error) {
-    if (!preview.controller.signal.aborted) console.debug('IOExtend preliminary viewer:', error.message);
-    if (open.preview === preview) dismissEarlyGeometry(open);
-  }
-}
-
-function dismissEarlyGeometry(open) {
-  const preview = open.preview;
-  if (!preview) return;
-  open.preview = undefined;
-  preview.controller.abort();
-  preview.frame?.remove();
-  URL.revokeObjectURL(preview.url);
-  if (preview.visible && viewer.hidden && (!opening || opening === open)) dropArea.hidden = false;
-}
-
 function selectViewerFile(file) {
   if (!(file instanceof File) || opening || isModelSelectionLocked()) return;
   droppedFolder = undefined;
@@ -312,8 +310,8 @@ function offerFolder(name) {
   statusFolder.hidden = false;
 }
 
-function selectModel({ file, path, loose }, files) {
-  selectModelFile(file, usesMainReader(file.name) ? undefined : { path, files, loose });
+function selectModel({ file, path, faroFolder, loose }, files) {
+  selectModelFile(file, !faroFolder && usesMainReader(file.name) ? undefined : { path, files, faroFolder, loose });
 }
 
 function showModelChoices(selected = 0) {
@@ -330,12 +328,7 @@ function showModelChoices(selected = 0) {
 function selectViewerFiles(files, wanted) {
   if (opening || isModelSelectionLocked()) return;
   droppedFolder = undefined;
-  let models = findModels(files);
-  if (wanted) {
-    const isWanted = ({ file }) => file.name === wanted;
-    // A tileset can lie in many subfolders under one name, and only its root is a model.
-    models = models.some(isWanted) ? models.filter(isWanted) : files.filter(isWanted);
-  }
+  const models = findModels(files, { wanted });
   // Tile payloads can swamp the default list, but the same extensions are also used by stand-alone models.
   const expanded = !wanted && models.some(({ file }) => file.name.toLowerCase() === 'tileset.json')
     ? findModels(files, { includeTiles: true }) : models;
@@ -353,7 +346,7 @@ function selectViewerFiles(files, wanted) {
 
 async function openFile({ file, source }) {
   const started = performance.now();
-  const mainReader = usesMainReader(file.name);
+  const mainReader = !source?.faroFolder && usesMainReader(file.name);
   if (mainReader && threaded && (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined')) {
     if (!fallbackReader) {
       showStatus(message('workerFailed'), true);
@@ -363,6 +356,7 @@ async function openFile({ file, source }) {
   }
   // Files dropped or chosen one by one can still miss the ones beside them.
   const wholeFolder = source && !source.loose && source.path.includes('/');
+  const canRetryWithFolder = !wholeFolder || extensionOf(file.name) === '.nwl';
   const open = { file, started, controller: new AbortController() };
   opening = open;
   showStatus(message('loadKernel'));
@@ -372,6 +366,15 @@ async function openFile({ file, source }) {
 
   try {
     let scratchDirectory, result, frame;
+    // The reader of the shown model may still write its properties, and two readers need twice the memory.
+    // Its properties job is stopped before either reader starts and the shown geometry stays. The job settles at once.
+    const { signal } = open.controller;
+    displayedScratch?.stopProperties?.();
+    await Promise.race([
+      displayedScratch?.properties?.catch(() => {}),
+      new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })),
+    ]);
+    signal.throwIfAborted();
     if (canUseFastReader(file)) {
       try {
         const fastResult = await runWorker(open, fastReader, { file }, readerStartupTimeout, fastOpenIdleTimeout);
@@ -394,19 +397,17 @@ async function openFile({ file, source }) {
         readerStartupTimeout);
     if (!result) {
       scratchDirectory = await prepareScratch(open);
-      const earlyPreview = earlyGeometryEnabled && /\.rvt$/i.test(file.name);
       const readerData = relaxedGc => ({
-        file, scratchDirectory, earlyPreview, relaxedGc,
+        file, scratchDirectory, relaxedGc,
         sourceGeometryWorkers: readerPath === './reader.js' ? sourceGeometryWorkers : 0,
       });
       try {
         try {
-          result = await runWorker(open, readerPath, readerData(readerPath === './reader.js'), readerStartupTimeout);
+          result = await runWorker(open, readerPath, readerData(readerPath === './reader.js' && !strictReader), readerStartupTimeout);
         } catch (error) {
           open.controller.signal.throwIfAborted();
           if (!error.restartStrict) throw error;
           // The collector ran with relaxed parameters and the model is too large for them: read it again, strictly.
-          dismissEarlyGeometry(open);
           openingMeter.value = 0;
           showProgress(open, { percent: 0, key: 'loadKernel' });
           await disposeScratch(open.scratch);
@@ -418,7 +419,6 @@ async function openFile({ file, source }) {
       } catch (error) {
         open.controller.signal.throwIfAborted();
         if (!fallbackReader || readerPath === fallbackReader || !error.retryable) throw error;
-        dismissEarlyGeometry(open);
         readerPath = fallbackReader;
         open.recovering = true;
         openingMeter.value = 0;
@@ -427,14 +427,14 @@ async function openFile({ file, source }) {
         open.scratch = undefined;
         open.controller.signal.throwIfAborted();
         scratchDirectory = await prepareScratch(open);
-        result = await runWorker(open, readerPath, { file, scratchDirectory, earlyPreview }, readerStartupTimeout);
+        result = await runWorker(open, readerPath, { file, scratchDirectory }, readerStartupTimeout);
       }
     }
     let pagesFiles;
     if (result.triangles) {
       showProgress(open, { percent: 97, key: 'view.preparePages', completed: result.triangles });
       const { files, pages, html } = await runWorker(open, './mesh-pages-worker.js', {
-        scratchDirectory, triangles: result.triangles,
+        scratchDirectory, triangles: result.triangles, cluster: result.cluster,
         inlineViewer: useViewerIsolation && Boolean(navigator.serviceWorker?.controller),
       });
       showProgress(open, { percent: 99, key: 'view.openPages', completed: pages });
@@ -466,21 +466,33 @@ async function openFile({ file, source }) {
     modelName.textContent = modelName.title = file.name;
     performance.measure('ioextend:first-frame', { start: started });
 
-    if (result.missingFiles && !wholeFolder) {
-      showStatus(message('view.missingFiles'));
-      offerFolder(file.name);
-    } else if (result.errors) showStatus(message('view.readErrors'), true);
-    else if (result.warnings) showStatus(message('view.readWarnings'));
-    else showStatus('');
+    function showResult() {
+      if (result.missingFiles && canRetryWithFolder) {
+        showStatus(message('view.missingFiles'));
+        offerFolder(file.name);
+      } else if (result.errors) showStatus(message('view.readErrors'), true);
+      else if (result.warnings) showStatus(message('view.readWarnings'));
+      else showStatus('');
+    }
+    const scratch = displayedScratch;
+    if (scratch?.properties) {
+      showStatus(message('view.loadProperties'));
+      const pending = statusText;
+      const shown = () => displayedScratch === scratch && statusText === pending;
+      scratch.properties.then(() => { if (shown()) showResult(); }, error => {
+        console.warn('IOExtend properties', error);
+        if (shown()) showStatus(message('view.propertiesFailed'), true);
+      });
+    } else showResult();
   } catch (error) {
     if (!open.controller.signal.aborted) {
       showStatus(() => t('view.failed', { detail: localize(error.localized ?? error.message) }), true);
       // Some folder-backed readers return an empty scene without a missing-file diagnostic.
-      if (!wholeFolder && (error.missingFiles || error.localized?.key === 'view.noGeometry' && needsFolder(file.name)))
+      if ((error.missingFiles && canRetryWithFolder) ||
+          (!wholeFolder && error.localized?.key === 'view.noGeometry' && needsFolder(file.name)))
         offerFolder(file.name);
     }
   } finally {
-    dismissEarlyGeometry(open);
     open.frame?.remove();
     if (open.url) URL.revokeObjectURL(open.url);
     disposeScratch(open.scratch);
@@ -530,7 +542,6 @@ cancelButton.addEventListener('click', () => {
   if (!opening) return;
   const open = opening;
   open.controller.abort();
-  dismissEarlyGeometry(open);
   finish(open);
   showStatus(message('view.canceled'));
   (viewer.hidden ? openButton : replaceButton).focus();
@@ -558,6 +569,10 @@ window.addEventListener('message', event => {
     openDrop(event.data.files.map(file => ({ file, path: file.name })));
   } else if (event.data?.type === 'ioviewer-page-request' && displayedFiles)
     viewer.contentWindow.postMessage({ type: 'ioviewer-pages', files: displayedFiles }, '*');
+  else if (event.data?.type === 'ioviewer-properties-request' && displayedScratch?.properties) {
+    const send = properties => event.source.postMessage({ type: 'ioviewer-properties', ...properties }, '*');
+    displayedScratch.properties.then(send, () => send());
+  }
 });
 
 window.addEventListener('dragenter', event => {

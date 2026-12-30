@@ -7,6 +7,8 @@ Browser tools of IOExtend: view models, export Revit and Navisworks models to ot
 
 The site builds against source checkouts of [RvtIO](https://github.com/IOExtend/RvtIO) and, optionally, [IOViewer](https://github.com/IOExtend/IOViewer), passed with `-p:RvtIOProgressSource` and `-p:IOViewerSource`. The other engines come as NuGet packages.
 
+Pushing a `v*` tag builds the site and publishes it to [GitHub Pages](https://ioextend.github.io/IOExtend.Web/).
+
 This code moved here, with its history, from the [IOExtend/.github](https://github.com/IOExtend/.github) repository.
 
 ## License

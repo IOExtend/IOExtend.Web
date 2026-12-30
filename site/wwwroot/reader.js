@@ -2,18 +2,27 @@ import './reader-host.js';
 import { dotnet } from './_framework/dotnet.js';
 import * as profile from './reader-profile.js';
 import { relaxedGcElementLimit, relaxedGcParams } from './relaxed-gc.js';
+import { readerGc, strictReaderGc } from './native-aot-gc.js';
 import { createInputReader } from './input-reader.js';
-import { bufferScratchFile, cacheSceneScratch } from './reader-scratch.js';
+import { createReadAhead } from './read-ahead.js';
+import { writeBehind } from './scratch-writer.js';
+import { bufferScratchFile, cacheSceneScratch, memoryScratchFile } from './reader-scratch.js';
+import { indexProperties } from './element-properties.js';
 import { viewerPage } from './viewer-page.js';
 
 const { pooledGc, rvtGcParams, threaded } = profile;
 const parallel = profile.decoders;
+const nativeAot = profile.nativeAot === true;
+const largeHeap = pooledGc || nativeAot;
 
-const memoryError = /garbage collector could not allocate|failed to allocate memory for the lock free allocator|out of memory|outofmemoryexception|cannot enlarge memory|could not allocate \d+.* bytes/i;
+const memoryError = /garbage collector could not allocate|failed to allocate memory for the lock free allocator|out of memory|outofmemoryexception|insufficient memory to continue|cannot enlarge memory|could not allocate \d+.* bytes/i;
 // Release versions of Mono can report the eglib allocation failure with its text stripped.
 const monoAllocatorError = /\[MONO\] [^\r\n]*\/eglib\/gmem\.c:\d+ <disabled>/;
 const runtimeTrap = /memory access out of bounds/;
 const scratchCacheBytes = 512 * 1024 * 1024;
+// The source of the pages, about 35 bytes per triangle. Its reader takes it from memory.
+const clusterMemoryBytes = 1536 * 1024 * 1024;
+const readAheadFileBytes = 64 * 1024 * 1024;
 const localizedErrors = new Set([
   'emptyFile', 'chooseRvtNwc', 'view.noGeometry', 'view.pageFailed',
   'view.profileMissing', 'view.scratchFailed', 'view.rangeRead', 'view.outOfRange',
@@ -25,12 +34,14 @@ self.onmessage = async ({ data }) => {
   let decoders;
   let geometry;
   let partitionInflater;
+  let readAhead;
   let exhaustedMemory = false;
   let restartStrict = false;
   let exhaustedStorage = false;
   let trapped = false;
   let loadingRuntime = false;
   const scratch = [];
+  let propertyScratch;
   const scratchLengths = [0, 0];
   let scratchBytes = 0;
   const logError = console.error;
@@ -51,14 +62,18 @@ self.onmessage = async ({ data }) => {
     const isRvt = /\.rvt$/i.test(file.name);
     if (parallel && isRvt && crossOriginIsolated) decoders = parallel.createDecoders(dotnet);
     const revit = /\.(?:rvt|rfa)$/i.test(file.name);
-    relaxed = data.relaxedGc === true && isRvt && pooledGc && !threaded;
+    relaxed = data.relaxedGc === true && isRvt && largeHeap && !threaded;
     if (scratchDirectory && globalThis.FileSystemFileHandle?.prototype.createSyncAccessHandle) {
       try {
-        const budget = revit && pooledGc ? { available: scratchCacheBytes } : null;
+        const budget = revit && largeHeap ? { available: scratchCacheBytes } : null;
+        const properties = await scratchDirectory.getFileHandle('properties', { create: true });
+        propertyScratch = bufferScratchFile(await properties.createSyncAccessHandle(), budget);
         for (const name of ['partitions', 'triangles']) {
           const handle = await scratchDirectory.getFileHandle(name, { create: true });
-          const fileHandle = await handle.createSyncAccessHandle();
-          const backing = revit && pooledGc && name === 'triangles' ? cacheSceneScratch(fileHandle) : fileHandle;
+          // A large model writes more than its buffers hold, in slots of 256 KB here.
+          const behind = isRvt && largeHeap && crossOriginIsolated && !threaded && file.size > readAheadFileBytes;
+          const fileHandle = behind ? await writeBehind(handle, name === 'partitions' ? 512 : 256) : await handle.createSyncAccessHandle();
+          const backing = revit && largeHeap && name === 'triangles' ? cacheSceneScratch(fileHandle) : fileHandle;
           scratch.push(bufferScratchFile(backing, budget));
         }
       } catch (error) {
@@ -77,6 +92,14 @@ self.onmessage = async ({ data }) => {
     let checkingContainer = true;
     let nextContainerReport = 0;
     const fileReader = new FileReaderSync();
+    if (isRvt && largeHeap && scratch.length === 2 && crossOriginIsolated && !threaded && file.size > readAheadFileBytes) {
+      try {
+        readAhead = createReadAhead(file, 4);
+        await readAhead.ready;
+      } catch (error) {
+        console.warn('Could not start the read-ahead workers.', error);
+      }
+    }
     const readInput = createInputReader(file, fileReader, revit, length => {
       totalInputBytes += length;
       maxWindowBytes = Math.max(maxWindowBytes, length);
@@ -84,12 +107,7 @@ self.onmessage = async ({ data }) => {
         nextContainerReport = performance.now() + 500;
         self.postMessage({ progress: { percent: 5, key: 'view.checkBytes', completed: totalInputBytes / (1024 * 1024) } });
       }
-    }, revit && pooledGc && scratch.length === 2 ? scratchCacheBytes : 0);
-    function finishContainer() {
-      if (!checkingContainer) return;
-      checkingContainer = false;
-      readInput.finishContainer();
-    }
+    }, revit && largeHeap && scratch.length === 2 ? scratchCacheBytes : 0, readAhead);
     loadingRuntime = true;
     if (threaded) {
       dotnet.withEnvironmentVariable('DOTNET_PROCESSOR_COUNT', String(Math.min(4, navigator.hardwareConcurrency || 1)));
@@ -97,7 +115,8 @@ self.onmessage = async ({ data }) => {
       dotnet.withRuntimeOptions(['--no-jiterpreter-traces-enabled']);
     }
     // Mono's WebAssembly heap cannot shrink. Collect temporary RVT decode data before growing it.
-    const runtime = revit
+    if (nativeAot) globalThis.IOEXTEND_GC_SETTINGS = relaxed ? readerGc : strictReaderGc;
+    const runtime = revit && !nativeAot
       ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', relaxed ? relaxedGcParams : rvtGcParams)
       : dotnet;
     if (revit && scratch.length === 2) runtime.withEnvironmentVariable('RVTIO_COMPACT_FACE_ARCHIVE', '1');
@@ -138,7 +157,7 @@ self.onmessage = async ({ data }) => {
       const bytes = localHeapViewU8().subarray(start, start + count);
       if (!handle || bytes.length !== count) throw new Error('view.scratchFailed');
       if (!writing) return handle.read(bytes, { at: offset });
-      if (checkingContainer) finishContainer();
+      checkingContainer = false;
       let written;
       try {
         written = handle.write(bytes, { at: offset });
@@ -173,20 +192,29 @@ self.onmessage = async ({ data }) => {
       triangleTransfer: transfer.bind(null, 1),
       resetPartitionScratch() {
         scratch[0].truncate(0);
+        if (revit && largeHeap) scratch[0] = memoryScratchFile(scratch[0], clusterMemoryBytes);
         const partitionBytes = scratchLengths[0];
         scratchLengths[0] = 0;
         scratchBytes = scratchLengths[1];
         if (partitionBytes > 0)
           console.debug('IOExtend partitions released', JSON.stringify({ partitionBytes, scratchBytes }));
       },
-      reportCluster(count) { triangles = count; },
-      reportHtml(bytes) { html = viewerPage(bytes); },
-      reportEarlyHtml(bytes) {
-        try { self.postMessage({ earlyHtml: viewerPage(bytes) }); }
-        catch (error) { console.debug('IOExtend preliminary viewer:', error.message); }
+      reportCluster(count) {
+        geometry?.close();
+        const cluster = scratch[0].take?.();
+        if (!cluster) scratch[0].commit?.();
+        scratch[0].close();
+        // The reader goes on with the properties, and the page is built from the cluster source meanwhile.
+        scratch[0] = propertyScratch;
+        propertyScratch = undefined;
+        scratchLengths[0] = 0;
+        triangles = count;
+        self.postMessage({ warnings, errors, triangles, cluster }, cluster?.blocks ?? []);
       },
+      reportHtml(bytes) { html = viewerPage(bytes); },
       reportFailure(detail, parallelFailure) {
-        failure = Object.assign(new Error(detail), { parallelFailure });
+        // An error of an imported function comes back from C# with its type name in front.
+        failure = Object.assign(new Error(detail.replace(/^Error: /, '')), { parallelFailure });
       },
       reportScene(elements, instances, geometries) {
         console.debug('IOExtend scene', JSON.stringify({ elements, instances, geometries, warnings, errors }));
@@ -198,12 +226,14 @@ self.onmessage = async ({ data }) => {
       reportProgress(percent, key, completed, total) {
         if (key === 'phase.class-schema') {
           partitionInflater?.close();
+          readAhead?.close();
+          readInput.finishContainer();
           // Element records and source geometry also allocate major heap blocks.
           // Group them before those passes grow the non-shrinking WASM heap.
           if (pooledGc) setSgenPool(1);
         }
         if (key === 'phase.element-properties') decoders?.retireIdleDecoders();
-        finishContainer();
+        checkingContainer = false;
         if (key === 'view.geometry') {
           console.debug('IOExtend geometry', JSON.stringify({ key, completed, total, wasmBytes: localHeapViewU8().byteLength }));
         }
@@ -222,7 +252,7 @@ self.onmessage = async ({ data }) => {
       }
     });
 
-    const exports = await getAssemblyExports(getConfig().mainAssemblyName);
+    const exports = await getAssemblyExports(getConfig().mainAssemblyName ?? 'IOExtend.Web.dll');
     loadingRuntime = false;
     self.postMessage({ progress: { percent: 5, key: 'view.check' } });
     nextContainerReport = performance.now() + 500;
@@ -234,15 +264,14 @@ self.onmessage = async ({ data }) => {
         Program.EnableBrowserPartitionInflate();
       else partitionInflater.close();
     }
-    const openPaged = data.earlyPreview && Program.OpenPagedModelWithPreview || Program.OpenPagedModel;
-    const bytes = scratch.length === 2 && typeof openPaged === 'function'
-      ? await openPaged(file.name, file.size)
+    const bytes = scratch.length === 2 && typeof Program.OpenPagedModel === 'function'
+      ? await Program.OpenPagedModel(file.name, file.size)
       : await Program.OpenModel(file.name, file.size, scratch.length === 2);
     if (failure) throw failure;
     if (bytes?.length) html = viewerPage(bytes);
     if (!(triangles > 0) && !html) throw new Error('view.pageFailed');
     if (triangles > 0) scratch[0].commit?.();
-    result = { warnings, errors, ...(triangles > 0 ? { triangles } : { html }) };
+    result = triangles > 0 ? { properties: indexProperties(scratch[0], scratchLengths[0]) } : { warnings, errors, html };
   } catch (error) {
     const detail = error?.message;
     const outOfMemory = exhaustedMemory || memoryError.test(detail ?? '');
@@ -266,9 +295,10 @@ self.onmessage = async ({ data }) => {
     geometry?.close();
     decoders?.close();
     partitionInflater?.close();
-    for (const handle of scratch) {
+    readAhead?.close();
+    for (const handle of [...scratch, propertyScratch]) {
       try {
-        handle.close();
+        handle?.close();
       } catch (error) {
         console.warn('Не удалось закрыть временные данные модели.', error);
       }

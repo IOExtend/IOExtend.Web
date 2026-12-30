@@ -27,6 +27,7 @@
     <PackageReference Include="PlaIO.Scene" Version="0.2.0" />
     <PackageReference Include="TdbIO.Scene" Version="0.6.0" />
     <PackageReference Include="IOViewer" Version="0.4.6" />
+    <PackageReference Include="IOScene.Formats" Version="0.1.0-preview.3" />
   </ItemGroup>
   <ItemGroup Condition="'$(IOExtendAot)' == 'true'">
     <TrimmerRootAssembly Include="IOViewer" />
