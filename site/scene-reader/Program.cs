@@ -16,6 +16,7 @@ using NwcIO.Scene;
 using PclIO;
 using PclIO.Export;
 using PclIO.Formats.Ept;
+using PclIO.Formats.Faro;
 using PclIO.Formats.Leica;
 using PclIO.Formats.Potree;
 using PclIO.Formats.Tiles3d;
@@ -36,23 +37,23 @@ internal static partial class Program
 
     /// <summary>Writes the model in a format that wwwroot/formats.js offers for it and returns what the engine reports.</summary>
     [JSExport]
-    internal static string Write(string path, string format, string output, string[] selectedPaths)
+    internal static string Write(string path, string format, string output, string[] selectedPaths, bool faroFolder)
     {
-        var messages = (format, Path.GetExtension(path).ToLowerInvariant()) switch
+        var messages = (format, faroFolder ? "" : Path.GetExtension(path).ToLowerInvariant()) switch
         {
-            ("html" or "glb" or "obj" or "scene", _) => WriteScene(path, format, output, selectedPaths),
+            ("html" or "glb" or "obj" or "scene", _) => WriteScene(path, format, output, selectedPaths, faroFolder),
             ("dxf", _) => WriteDrawing(path, output),
             (_, ".db1") => WriteTekla(path, format, output),
             (_, ".nwf" or ".nwl") => WriteAssembly(path, format, output, selectedPaths),
-            _ => WritePoints(path, format, output),
+            _ => WritePoints(path, format, output, faroFolder),
         };
         return string.Join('\n', messages.Distinct().Take(30));
     }
 
-    private static IEnumerable<string> WriteScene(string path, string format, string output, string[] selectedPaths)
+    private static IEnumerable<string> WriteScene(string path, string format, string output, string[] selectedPaths, bool faroFolder)
     {
-        var options = new HtmlViewerOptions { Title = Path.GetFileNameWithoutExtension(path) };
-        var (viewer, diagnostics) = Read(path, options, format == "html", selectedPaths);
+        var options = new HtmlViewerOptions { Title = faroFolder ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path) };
+        var (viewer, diagnostics) = faroFolder ? ReadPoints(path, faroFolder) : Read(path, options, format == "html", selectedPaths);
         if (string.IsNullOrEmpty(viewer.Scene.Title)) viewer.Scene.Title = options.Title;
 
         ReportScene(viewer.Scene.Elements.Count, viewer.Scene.Instances.Count, viewer.Scene.Geometries.Count,
@@ -131,10 +132,10 @@ internal static partial class Program
         return diagnostics.Select(diagnostic => diagnostic.Message);
     }
 
-    private static IEnumerable<string> WritePoints(string path, string format, string output)
+    private static IEnumerable<string> WritePoints(string path, string format, string output, bool faroFolder)
     {
         var options = new PclReadOptions { MaxDegreeOfParallelism = 1 };
-        using var cloud = OpenPoints(path, options);
+        using var cloud = OpenPoints(path, faroFolder, options);
         using var file = File.Create(output, BufferSize);
         using var text = new StreamWriter(file) { NewLine = "\n" };
         long skipped = 0;
@@ -172,8 +173,8 @@ internal static partial class Program
         Path.GetFileName(path).ToLowerInvariant() is "cloud.js" or "metadata.json" or "ept.json" or "tileset.json";
 
     // The generic probe can fail on long manifests in AOT. Opening the folder can select a different dataset.
-    private static PclDocument OpenPoints(string path, PclReadOptions? options = null) =>
-        Path.GetFileName(path).ToLowerInvariant() switch
+    private static PclDocument OpenPoints(string path, bool faroFolder, PclReadOptions? options = null) =>
+        faroFolder ? FaroFlsDocument.Open(path, options) : Path.GetFileName(path).ToLowerInvariant() switch
         {
             "cloud.js" or "metadata.json" => PotreeDocument.Open(path, options),
             "ept.json" => EptDocument.Open(path, options),
@@ -383,9 +384,9 @@ internal static partial class Program
         return (new ViewerDocument(result.Document), result.Diagnostics);
     }
 
-    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadPoints(string path)
+    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadPoints(string path, bool faroFolder = false)
     {
-        using var cloud = OpenPoints(path);
+        using var cloud = OpenPoints(path, faroFolder);
         long count = (cloud as LgsxDocument)?.GetEncodedPointCount() ?? cloud.TotalPointCount;
         bool showIntensity = cloud.Kind is PclFileKind.LeicaLgsx or PclFileKind.LeicaLgs;
         var colors = new Dictionary<int, List<byte>>();

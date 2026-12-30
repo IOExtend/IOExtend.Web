@@ -73,9 +73,9 @@ const points = [
 
 export const extensionOf = name => name.match(/\.[^.]+$/)?.[0].toLowerCase() ?? '';
 
-export function exportFormats(name) {
+export function exportFormats(name, faroFolder = false) {
   const extension = extensionOf(name);
-  const choices = extension === '.rvt' ? [...revit, ...project] : extension === '.rfa' ? revit
+  const choices = faroFolder ? points : extension === '.rvt' ? [...revit, ...project] : extension === '.rfa' ? revit
     : ['.nwc', '.nwd'].includes(extension) ? navisworks : canView(name) ? sceneFormats(name, extension) : [];
   return choices.map(([id, titleKey, suffix, tool, args, optional = false]) =>
     ({ id, titleKey, get title() { return t(titleKey); }, suffix, tool, args, optional }));
@@ -162,7 +162,7 @@ export function findModels(items, wanted) {
   });
   // A FARO scan is a folder, so its own path is opened.
   const scans = items.map(({ path }) => path.match(/^(.+)\/Scans\/1\/Params$/i)?.[1]).filter(Boolean)
-    .map(path => ({ file: new File([], nameOf(path)), path }));
+    .map(path => ({ file: new File([], nameOf(path)), path, faroFolder: true }));
   // PinPoint keeps earlier versions of a project in its data folder.
   const joined = items.filter(({ path }) => folderFormats.has(extensionOf(path)) && !/\.s[mr]f\.data\//i.test(path));
   const projects = [...joined, ...roots, ...scans];

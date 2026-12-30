@@ -311,8 +311,8 @@ function offerFolder(name) {
   statusFolder.hidden = false;
 }
 
-function selectModel({ file, path }, files) {
-  selectModelFile(file, usesMainReader(file.name) ? undefined : { path, files });
+function selectModel({ file, path, faroFolder }, files) {
+  selectModelFile(file, !faroFolder && usesMainReader(file.name) ? undefined : { path, files, faroFolder });
 }
 
 // Opens the model of a folder, or lets the user pick one of several.
@@ -335,7 +335,7 @@ function selectViewerFiles(files, wanted) {
 
 async function openFile({ file, source }) {
   const started = performance.now();
-  const mainReader = usesMainReader(file.name);
+  const mainReader = !source?.faroFolder && usesMainReader(file.name);
   if (mainReader && threaded && (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined')) {
     if (!fallbackReader) {
       showStatus(message('workerFailed'), true);

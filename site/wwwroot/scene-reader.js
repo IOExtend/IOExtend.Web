@@ -8,7 +8,7 @@ const memoryError = /could not allocate|out of memory|outofmemoryexception|canno
 const localizedErrors = new Set(['view.noGeometry', 'view.pageFailed', 'view.rangeRead', 'view.missingFiles']);
 
 // Without a format the viewer gets its page, and with one the Export tab gets a file.
-self.onmessage = async ({ data: { files, path, format, suffix, scratchDirectory } }) => {
+self.onmessage = async ({ data: { files, path, faroFolder = false, format, suffix, scratchDirectory } }) => {
   let outOfMemory = false;
   const logError = console.error;
   console.error = (...messages) => {
@@ -22,7 +22,8 @@ self.onmessage = async ({ data: { files, path, format, suffix, scratchDirectory 
   let storage;
   try {
     const { getAssemblyExports, getConfig, Module: { FS: fs }, setModuleImports } = await dotnet.create();
-    const extension = extensionOf(path);
+    const source = path.slice(path.lastIndexOf('/') + 1);
+    const extension = faroFolder ? '' : extensionOf(source);
     const size = files.find(item => item.path === path)?.file.size;
     let total = 0;
     let nextReport = 0;
@@ -49,11 +50,10 @@ self.onmessage = async ({ data: { files, path, format, suffix, scratchDirectory 
       storage = await createResultStorage(fs, output, scratchDirectory, 1);
     }
     const selectedPaths = extension === '.nwl' ? files.map(item => `${root}/${item.path}`) : [];
-    const diagnostics = Program.Write(`${root}/${path}`, format ?? 'html', output, selectedPaths);
+    const diagnostics = Program.Write(`${root}/${path}`, format ?? 'html', output, selectedPaths, faroFolder);
     const { node } = fs.lookupPath(output);
     if (format) {
-      const source = path.slice(path.lastIndexOf('/') + 1);
-      const name = source.slice(0, source.length - extensionOf(source).length) + suffix;
+      const name = source.slice(0, source.length - extension.length) + suffix;
       const stored = await storage?.result(name);
       const file = stored ?? new File([node.contents.subarray(0, node.usedBytes)], name);
       result = { file, storedLocally: Boolean(stored), diagnostics, missingFiles: scene.missingFiles };

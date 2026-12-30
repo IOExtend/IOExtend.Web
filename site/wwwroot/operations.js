@@ -63,7 +63,9 @@ const states = Object.fromEntries(Object.keys(modes).map(mode =>
 // `modelSource` is the path of the model and the files chosen with it, `offered` the folder chosen on this page.
 let mode, task, modelFile, modelSource, wantedModel, offered, drops = 0;
 
-const accepts = (mode, file) => file && (mode === 'export' ? exportFormats(file.name).length > 0 : isRevit(file.name));
+const accepts = (mode, file, source) => file && (mode === 'export'
+  ? exportFormats(file.name, source?.faroFolder).length > 0 : !source?.faroFolder && isRevit(file.name));
+const currentFormats = () => modelFile ? exportFormats(modelFile.name, modelSource?.faroFolder) : [];
 export const isModelSelectionLocked = () => Boolean(task);
 
 function formatOption(state, format) {
@@ -89,7 +91,7 @@ function formatOption(state, format) {
 }
 
 function renderFormats(state) {
-  const formats = modelFile ? exportFormats(modelFile.name) : [];
+  const formats = currentFormats();
   const primary = formats.filter(format => !format.optional);
   const additional = formats.filter(format => format.optional);
   byId('formats-empty').hidden = formats.length > 0;
@@ -156,7 +158,7 @@ function updateControls(state) {
   targetProfile.disabled = allowDowngradeOmissions.disabled = targetVersion.disabled || !state.target;
   clearTargetProfile.disabled = targetProfile.disabled;
   clearTargetProfile.hidden = !targetProfile.files.length;
-  submit.disabled = running || !accepts(mode, modelFile) ||
+  submit.disabled = running || !accepts(mode, modelFile, modelSource) ||
     (mode === 'export' ? !state.selected.size : !state.target);
   cancel.hidden = task?.mode !== mode || !running;
 }
@@ -193,7 +195,7 @@ function showVersions(state) {
 }
 
 async function inspectVersion(state) {
-  if (!accepts('downgrade', modelFile) || state.probe || state.version || state.versionError) return;
+  if (!accepts('downgrade', modelFile, modelSource) || state.probe || state.version || state.versionError) return;
   const controller = new AbortController();
   state.probe = controller;
   showVersions(state);
@@ -308,8 +310,7 @@ export function selectModelFile(file, source) {
   if (task) return;
   wantedModel = undefined;
   drops++;
-  // The other tabs keep their file when the viewer opens a folder without a known extension.
-  if (accepts('export', file)) {
+  if (accepts('export', file, source)) {
     modelFile = file;
     modelSource = source;
     targetProfile.value = '';
@@ -358,8 +359,8 @@ function selectFiles(files) {
 }
 
 function selectOffered(index) {
-  const { file, path } = offered.models[index];
-  selectModelFile(file, { path, files: offered.files });
+  const { file, path, faroFolder } = offered.models[index];
+  selectModelFile(file, { path, faroFolder, files: offered.files });
 }
 
 function runWorker(job, data, onProgress) {
@@ -412,7 +413,7 @@ async function start(event) {
   task = job;
   document.dispatchEvent(new Event('operation-statechange'));
   const formats = mode === 'downgrade' ? [{ id: 'downgrade', titleKey: 'revitCopy' }]
-    : exportFormats(modelFile.name).filter(format => state.selected.has(format.id));
+    : currentFormats().filter(format => state.selected.has(format.id));
   job.started = performance.now();
   job.total = formats.length;
   clearResults(state);
@@ -547,7 +548,7 @@ byId('operation-form').addEventListener('submit', start);
 cancel.addEventListener('click', () => task?.controller.abort());
 allFormats.addEventListener('click', () => {
   const state = states.export;
-  for (const format of exportFormats(modelFile.name).filter(format => !format.optional)) state.selected.add(format.id);
+  for (const format of currentFormats().filter(format => !format.optional)) state.selected.add(format.id);
   renderFormats(state);
   updateControls(state);
 });
