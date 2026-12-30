@@ -206,7 +206,7 @@ Copy-Item ../artifacts/scene-reader/wwwroot publish-web/wwwroot/scene-reader -Re
 node prepare-web-release.mjs publish-web/wwwroot
 ```
 
-После публикации сайта соберите браузерные обработчики в тот же `wwwroot`. Нужен .NET 11 SDK с рабочей нагрузкой `wasm-tools`: просмотр остальных форматов собирается под .NET 11. Для экспорта используйте ту же ревизию RvtIO, что и для просмотра, и NwcIO v0.22.0 (`bf51cf9`, проверено сборкой на RvtIO main после слияния ядра браузерного чтения). RvtIO сам подключает BouncyCastle.Cryptography 2.7.0, поэтому `operations/compat/BrowserRvt.targets` добавляет только замену MD5 для IFC. Для даунгрейда укажите исходники RvtIO с поддержкой `downgrade --allow-loss`. Потоковый писатель проверен на коммите `391ecf13`. [RvtIO #365](https://github.com/IOExtend/RvtIO/pull/365)
+После публикации сайта соберите браузерные обработчики в тот же `wwwroot`. Нужен .NET 11 SDK с рабочей нагрузкой `wasm-tools`: просмотр остальных форматов собирается под .NET 11. Для экспорта используйте ту же ревизию RvtIO, что и для просмотра, и ревизию NwcIO из `.github/workflows/release.yml`. RvtIO сам подключает BouncyCastle.Cryptography 2.7.0, поэтому `operations/compat/BrowserRvt.targets` добавляет только замену MD5 для IFC. Для даунгрейда укажите исходники RvtIO с поддержкой `downgrade --allow-loss`. Потоковый писатель проверен на коммите `391ecf13`. [RvtIO #365](https://github.com/IOExtend/RvtIO/pull/365)
 
 ```powershell
 ./operations/Publish.ps1 -Site ./publish-web/wwwroot -Build ./obj/site-tools -RvtIOProgressSource /path/to/RvtIO-export -NwcIOSource /path/to/NwcIO -DowngradeSource /path/to/RvtIO-downgrade
