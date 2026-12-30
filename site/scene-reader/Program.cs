@@ -26,6 +26,15 @@ internal static partial class Program
 {
     private const int MaxPoints = 1_000_000;
 
+    // Match NwcIO's native source extensions. Other selected files are skipped, not missing a cache.
+    private static readonly HashSet<string> NativeNavisworksExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".rvt", ".rfa", ".rte", ".dwg", ".dxf", ".dwf", ".dwfx", ".dgn", ".prp", ".prw", ".ifc", ".skp", ".3ds", ".prj",
+        ".fbx", ".rvm", ".stp", ".step", ".igs", ".iges", ".ipt", ".iam", ".ipj", ".jt", ".sat", ".sab", ".prt", ".asm",
+        ".sldprt", ".sldasm", ".catpart", ".catproduct", ".cgr", ".model", ".session", ".exp", ".3dm", ".stl", ".wrl",
+        ".wrz", ".x_t", ".x_b", ".xpr", ".xas", ".neu", ".g", ".dri", ".man", ".zfc", ".zfs", ".vue", ".obj",
+    };
+
     private static void Main() { }
 
     [JSExport]
@@ -79,16 +88,11 @@ internal static partial class Program
 
     private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadNwl(string path, string[] selectedPaths)
     {
-        // Unlike the mount's lookup for NWF and DWG, NWL needs to distinguish a stated path from a moved name.
-        // Use the selected paths, not File.Exists, so the reader gets the same spelling for aliases of one file.
-        var exactPaths = new HashSet<string>(selectedPaths, StringComparer.Ordinal);
-        var byPath = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        // The mount resolves stated paths without a global search for NWL. A moved basename is a separate fallback.
         var byName = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         foreach (var selected in selectedPaths)
         {
-            var normalized = selected.Normalize();
-            if (!byPath.TryAdd(normalized, selected)) byPath[normalized] = null;
-            var name = Path.GetFileName(normalized);
+            var name = Path.GetFileName(selected).Normalize();
             if (!byName.TryAdd(name, selected)) byName[name] = null;
         }
 
@@ -96,6 +100,7 @@ internal static partial class Program
         var models = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var diagnostics = new List<SceneDiagnostic>();
+        bool missingCache = false;
         foreach (var raw in File.ReadLines(path))
         {
             var line = Environment.ExpandEnvironmentVariables(raw.Trim()).Replace('\\', '/');
@@ -113,37 +118,44 @@ internal static partial class Program
             var assembly = NwcAssembly.OpenNwl(list, new NwcReaderOptions { KeepStreamCatalog = false });
             // A native entry appends '.nwc' inside NwcIO, even if the mounted cache has a differently cased suffix.
             var unique = assembly.Models.DistinctBy(model =>
-                model.GetLoadedPath() is { } loaded ? CanonicalPath(loaded) ?? loaded : null, StringComparer.Ordinal).ToArray();
+                model.GetLoadedPath() is { } loaded ? CanonicalInputFile(loaded) ?? loaded : null, StringComparer.Ordinal).ToArray();
             var sceneAssembly = unique.Length == assembly.Models.Count ? assembly : NwcAssembly.Create(assembly.Name, unique);
             var (viewer, sceneDiagnostics) = ReadAssembly(sceneAssembly);
             diagnostics.AddRange(sceneDiagnostics);
             if (sceneAssembly != assembly) diagnostics.AddRange(assembly.Diagnostics.Select(ToScene));
             return (viewer, diagnostics);
         }
-        catch (FileNotFoundException error) when (error.FileName == list && diagnostics.Count != 0)
+        catch (FileNotFoundException error) when (error.FileName == list && (diagnostics.Count != 0 || missingCache))
         {
             throw new InvalidDataException("view.missingFiles", error);
         }
         finally { File.Delete(list); }
 
-        string? CanonicalPath(string spelling) => exactPaths.Contains(spelling) ? spelling : byPath.GetValueOrDefault(spelling.Normalize());
-
         string? Resolve(string line)
         {
-            var stated = Path.GetFullPath(line, folder);
-            var name = Path.GetFileName(stated);
+            // Do not let Unix path normalization turn a foreign root into a directory under the list.
+            bool foreign = line.StartsWith("//", StringComparison.Ordinal)
+                || line.Length >= 3 && char.IsAsciiLetter(line[0]) && line[1] == ':' && line[2] == '/';
+            var stated = foreign ? null : Path.GetFullPath(line, folder);
+            var name = Path.GetFileName(stated ?? line);
             var extension = Path.GetExtension(name).ToLowerInvariant();
-            if (extension is ".nwl" or ".nwf") return stated; // Nested lists are reported as skipped by NwcIO.
-            if (CanonicalPath(stated) is { } exact) return exact;
+            if (extension is ".nwl" or ".nwf") return stated ?? line; // NwcIO reports nested projects as skipped.
+            bool native = NativeNavisworksExtensions.Contains(extension);
+            if (stated is not null && CanonicalInputFile(stated) is { } exact) return CheckSource(exact, native);
             // Keep the native extension so OpenNwl checks whether the cache was made from this source.
-            bool mayUseCache = extension is not ("" or ".nwc" or ".nwd");
-            var cache = mayUseCache ? Path.ChangeExtension(stated, ".nwc") : null;
-            if (cache is not null && byPath.ContainsKey(cache.Normalize()))
-                return CanonicalPath(cache) is { } beside ? Path.ChangeExtension(beside, extension) : null;
-            if (byName.TryGetValue(name.Normalize(), out var moved)) return moved;
-            if (cache is not null && byName.GetValueOrDefault(Path.GetFileName(cache).Normalize()) is { } movedCache)
+            if (native && stated is not null && CanonicalInputFile(Path.ChangeExtension(stated, ".nwc")) is { } beside)
+                return Path.ChangeExtension(beside, extension);
+            if (byName.TryGetValue(name.Normalize(), out var moved)) return moved is null ? null : CheckSource(moved, native);
+            if (native && byName.GetValueOrDefault(Path.ChangeExtension(name, ".nwc").Normalize()) is { } movedCache)
                 return Path.ChangeExtension(movedCache, extension);
             return null;
+        }
+
+        string CheckSource(string source, bool native)
+        {
+            // Only test for presence here; NwcIO still checks readability and provenance.
+            if (native && CanonicalInputFile(Path.ChangeExtension(source, ".nwc")) is null) missingCache = true;
+            return source;
         }
     }
 
@@ -299,4 +311,7 @@ internal static partial class Program
 
     [JSImport("reportScene", "scene")]
     private static partial void ReportScene(int elements, int instances, int geometries, int warnings, int errors, bool missingFiles);
+
+    [JSImport("canonicalInputFile", "scene")]
+    private static partial string? CanonicalInputFile(string path);
 }

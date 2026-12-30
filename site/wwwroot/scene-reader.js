@@ -33,6 +33,17 @@ self.onmessage = async ({ data: { files, path } }) => {
       self.postMessage({ progress: { percent, key: 'view.checkBytes', completed: total / (1024 * 1024) } });
     }, ['.nwf', '.dwg'].includes(extension));
     setModuleImports('scene', {
+      canonicalInputFile(path) {
+        if (!path.startsWith(`${root}/`)) return null;
+        try {
+          // Use each directory's mount lookup, then return the spelling of the node we actually found.
+          const { node } = fs.lookupPath(path);
+          return node && fs.isFile(node.mode) ? fs.getPath(node) : null;
+        } catch (error) {
+          if (error.errno !== 44 && error.errno !== 54) throw error; // ENOENT or ENOTDIR
+          return null;
+        }
+      },
       reportScene(elements, instances, geometries, warnings, errors, missingFiles) {
         scene = { warnings, errors, missingFiles };
         console.debug('IOExtend scene', JSON.stringify({ elements, instances, geometries, ...scene }));
