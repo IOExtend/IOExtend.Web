@@ -1,5 +1,5 @@
 import { formatNumber, lang, localize, message, setupLanguage, t } from './i18n.js';
-import { droppedFiles } from './dropped-files.js';
+import { distinctDroppedPaths, droppedFiles } from './dropped-files.js';
 import { canView, extensionOf, findModels, isRevit, needsFolder, usesMainReader, viewerFormats } from './formats.js';
 import { isModelSelectionLocked, selectModelFile, sourceGeometryWorkers } from './operations.js';
 import * as readerProfile from './reader-profile.js';
@@ -22,7 +22,8 @@ const status = document.querySelector('#status');
 const statusFolder = document.querySelector('#status-folder');
 const statusModels = document.querySelector('#status-models');
 const statusModel = document.querySelector('#status-model');
-const openModelButton = statusModels.querySelector('button');
+const openModelButton = statusModels.querySelector('button[type="submit"]');
+const showTileFiles = document.querySelector('#show-tile-files');
 const openingProgress = document.querySelector('#open-progress');
 const openingMeter = document.querySelector('#open-meter');
 const percentLabel = document.querySelector('#open-percent');
@@ -105,7 +106,7 @@ function finish(open) {
 
 function updateOpenButtons() {
   const locked = Boolean(opening) || isModelSelectionLocked();
-  for (const button of [openButton, folderButton, replaceButton, replaceFolderButton, statusFolder, openModelButton])
+  for (const button of [openButton, folderButton, replaceButton, replaceFolderButton, statusFolder, openModelButton, showTileFiles])
     button.disabled = locked;
 }
 
@@ -311,8 +312,18 @@ function offerFolder(name) {
   statusFolder.hidden = false;
 }
 
-function selectModel({ file, path }, files) {
-  selectModelFile(file, usesMainReader(file.name) ? undefined : { path, files });
+function selectModel({ file, path, loose }, files) {
+  selectModelFile(file, usesMainReader(file.name) ? undefined : { path, files, loose });
+}
+
+function showModelChoices(selected = 0) {
+  const choices = document.createDocumentFragment();
+  offered.models.forEach(({ path }, index) => choices.append(new Option(path, index)));
+  statusModel.replaceChildren(choices);
+  statusModel.selectedIndex = selected;
+  showTileFiles.hidden = !offered.withTiles;
+  statusModels.hidden = false;
+  statusModel.focus();
 }
 
 // Opens the model of a folder, or lets the user pick one of several.
@@ -325,16 +336,18 @@ function selectViewerFiles(files, wanted) {
     // A tileset can lie in many subfolders under one name, and only its root is a model.
     models = models.some(isWanted) ? models.filter(isWanted) : files.filter(isWanted);
   }
+  // Tile payloads can swamp the default list, but the same extensions are also used by stand-alone models.
+  const expanded = !wanted && models.some(({ file }) => file.name.toLowerCase() === 'tileset.json')
+    ? findModels(files, { includeTiles: true }) : models;
+  const withTiles = expanded.length > models.length ? expanded : undefined;
   if (!models.length) {
     showStatus(wanted ? message('folderWithout', { name: wanted }) : message('folderEmpty'), true);
     if (wanted) offerFolder(wanted);
-  } else if (models.length === 1) selectModel(models[0], files);
+  } else if (models.length === 1 && !withTiles) selectModel(models[0], files);
   else {
-    offered = { models, files };
+    offered = { models, files, withTiles };
     showStatus(message('chooseModel'));
-    statusModel.replaceChildren(...models.map(({ path }, index) => new Option(path, index)));
-    statusModels.hidden = false;
-    statusModel.focus();
+    showModelChoices();
   }
 }
 
@@ -349,7 +362,8 @@ async function openFile({ file, source }) {
     readerPath = fallbackReader;
   }
   // Files dropped or chosen one by one can still miss the ones beside them.
-  const canRetryWithFolder = !source?.path.includes('/') || extensionOf(file.name) === '.nwl';
+  const wholeFolder = source && !source.loose && source.path.includes('/');
+  const canRetryWithFolder = !wholeFolder || extensionOf(file.name) === '.nwl';
   const open = { file, started, controller: new AbortController() };
   opening = open;
   showStatus(message('loadKernel'));
@@ -504,6 +518,13 @@ statusModels.addEventListener('submit', event => {
   selectModel(offered.models[statusModel.value], offered.files);
 });
 
+showTileFiles.addEventListener('click', () => {
+  const selected = offered.models[statusModel.value]?.path;
+  offered.models = offered.withTiles;
+  offered.withTiles = undefined;
+  showModelChoices(Math.max(0, offered.models.findIndex(({ path }) => path === selected)));
+});
+
 cancelButton.addEventListener('click', () => {
   if (!opening) return;
   const open = opening;
@@ -524,7 +545,7 @@ const canOpenDrop = () => !workspace.hidden && !opening && !isModelSelectionLock
 function openDrop(files) {
   if (!canOpenDrop()) return;
   if (files.length === 1 && !files[0].path.includes('/')) selectViewerFile(files[0].file);
-  else selectViewerFiles(files);
+  else selectViewerFiles(distinctDroppedPaths(files));
 }
 
 window.addEventListener('message', event => {

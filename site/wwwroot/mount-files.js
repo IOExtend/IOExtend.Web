@@ -48,7 +48,10 @@ export function mountFiles(fs, files, onRead, findAnywhere) {
   }
 
   addFolder(root);
+  const paths = new Set();
   for (const { file, path } of files) {
+    if (paths.has(path)) throw new Error(`More than one file has the path "${path}". Open the files or folders separately.`);
+    paths.add(path);
     const target = `${root}/${path}`;
     for (let at = root.length + 1; (at = target.indexOf('/', at)) !== -1; at++) addFolder(target.slice(0, at));
     fs.writeFile(target, new Uint8Array());
