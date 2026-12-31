@@ -5,7 +5,9 @@ const { chromium } = require('playwright');
 
 const [url, smallUnknown, largeUnknown, smallFeet, largeFeet, siblingFeet, smallLines, largeLines, oversizeLines, smallUnknownNwd] = process.argv.slice(2);
 const { NAVISWORKS_NWD_CONTROL: nwdControl, NAVISWORKS_NWD_UNUSED: nwdUnused } = process.env;
-assert(url && (largeLines || (nwdControl && nwdUnused)), 'Usage: node navisworks-view-smoke.cjs <site-url> <small-unknown.nwc> <large-unknown.nwc> <small-feet.nwc> <large-feet.nwc> <large-sibling-feet.nwc> <small-lines.nwc> <large-lines.nwc> [oversize-lines.nwc] [small-unknown.nwd]');
+// A triangle model above the paging cutoff and the total inflated-stream limit, but below each per-stream limit.
+const overBudget = process.env.NAVISWORKS_OVER_BUDGET;
+assert(url && (largeLines || (nwdControl && nwdUnused) || overBudget), 'Usage: node navisworks-view-smoke.cjs <site-url> <small-unknown.nwc> <large-unknown.nwc> <small-feet.nwc> <large-feet.nwc> <large-sibling-feet.nwc> <small-lines.nwc> <large-lines.nwc> [oversize-lines.nwc] [small-unknown.nwd]');
 // Both NWD fixtures exceed the paging cutoff and are identical except for the extra unused
 // stream (at least 192 MiB inflated) in NAVISWORKS_NWD_UNUSED. Their length unit is unknown.
 assert.equal(!!nwdControl, !!nwdUnused, 'Supply both NWD fixtures for the no-OPFS memory check.');
@@ -26,8 +28,9 @@ async function main() {
       [smallUnknown, false, false, true], [largeUnknown, true, false, true],
       [smallFeet, false, false, false], [largeFeet, true, false, false], [siblingFeet, true, false, false],
       [smallLines, false, true, false], [largeLines, true, true, false],
-      [oversizeLines, true, true, false, true], [smallUnknownNwd, false, false, true],
+      [oversizeLines, true, true, false, /paged viewer only displays triangle meshes/i], [smallUnknownNwd, false, false, true],
       [nwdControl, true, false, true, false, true], [nwdUnused, true, false, true, false, true],
+      [overBudget, true, false, true, /decompressed streams exceed the total limit of 2147483648 bytes/i],
     ]) {
       if (!model) continue;
       const page = await browser.newPage({ locale: 'en-US', serviceWorkers: 'block' });
@@ -56,8 +59,9 @@ async function main() {
         const error = page.locator('#status[data-error]');
         await opened.or(error).waitFor({ timeout });
         if (refused) {
-          assert.match(await error.textContent(), /paged viewer only displays triangle meshes/i);
-          console.log(`PASS ${basename(model)}: reports the unsupported topology`);
+          assert(await error.isVisible(), `Opened ${basename(model)} instead of refusing it.`);
+          assert.match(await error.textContent(), refused);
+          console.log(`PASS ${basename(model)}: ${await error.textContent()}`);
           continue;
         }
         assert(await opened.isVisible(), await page.locator('#status').textContent());

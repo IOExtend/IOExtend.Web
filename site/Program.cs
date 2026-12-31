@@ -243,8 +243,8 @@ internal static partial class Program
         SceneDocument? lastPart = null;
         using (var properties = new BufferedStream(new BrowserScratchStream(BrowserScratch.Properties), 64 * 1024))
         {
-            // The library stops at 2 GiB of decompressed data by default, and a model of any size is read here.
-            var options = new NwcSceneOptions { ModelKey = name, PreserveGeometry = true, MaxTotalDecompressedBytes = long.MaxValue };
+            // Keep the reader's 2 GiB total limit: it holds inflated property streams in memory until tree replay.
+            var options = new NwcSceneOptions { ModelKey = name, PreserveGeometry = true };
             result = NwcSceneReader.ReadLarge(stream, options, geometry,
                 part =>
                 {
