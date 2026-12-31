@@ -233,6 +233,7 @@ internal static partial class Program
         ReportProgress(8, "view.nwcContainer");
         using var geometry = OpenReaderScratch(triangles: true);
         NwcSceneResult result;
+        SceneDocument? lastPart = null;
         using (var properties = new BufferedStream(new BrowserScratchStream(BrowserScratch.Properties), 64 * 1024))
         {
             result = NwcSceneReader.ReadLarge(stream, new NwcSceneOptions { ModelKey = name, PreserveGeometry = true }, geometry,
@@ -240,8 +241,22 @@ internal static partial class Program
                 {
                     ReportProgress(72, "view.nwcProperties");
                     ClusterSourceWriter.WriteProperties(new ViewerDocument(part), properties);
+                    lastPart = part;
                 },
                 new InlineProgress<NwcProgress>(ReportNwcProgress));
+            // The paged tree is flat. Keep the streamed owner links alongside the property rows, not in memory.
+            // A whole-document callback already sends the ordinary scene, whose ParentId is a general tree link.
+            if (!ReferenceEquals(lastPart, result.Document))
+            {
+                using var writer = new BinaryWriter(properties, System.Text.Encoding.UTF8, leaveOpen: true);
+                foreach (var element in result.Document.Elements)
+                {
+                    if (element.ParentId is not long owner) continue;
+                    writer.Write(element.Id);
+                    writer.Write(0); // A zero JSON length introduces an owner ID instead.
+                    writer.Write(owner);
+                }
+            }
         }
 
         var scene = result.Document;
