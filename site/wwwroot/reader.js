@@ -83,6 +83,7 @@ self.onmessage = async ({ data }) => {
     }
     let warnings = 0;
     let errors = 0;
+    let unknownLengthUnit = false;
     let triangles = 0;
     let html;
     let failure;
@@ -212,7 +213,7 @@ self.onmessage = async ({ data }) => {
         scratchLengths[0] = scratchLengths[2];
         scratchLengths[2] = 0;
         triangles = count;
-        self.postMessage({ warnings, errors, triangles, cluster }, cluster?.blocks ?? []);
+        self.postMessage({ warnings, errors, unknownLengthUnit, triangles, cluster }, cluster?.blocks ?? []);
       },
       reportHtml(bytes) { html = viewerPage(bytes); },
       reportFailure(detail, parallelFailure) {
@@ -248,6 +249,7 @@ self.onmessage = async ({ data }) => {
         }
         self.postMessage({ progress: { percent, key, completed, total } });
       },
+      reportUnknownLengthUnit() { unknownLengthUnit = true; },
       reportDiagnostics(warningCount, errorCount) {
         warnings = warningCount;
         errors = errorCount;
@@ -274,7 +276,7 @@ self.onmessage = async ({ data }) => {
     if (bytes?.length) html = viewerPage(bytes);
     if (!(triangles > 0) && !html) throw new Error('view.pageFailed');
     if (triangles > 0) scratch[0].commit?.();
-    result = triangles > 0 ? { properties: indexProperties(scratch[0], scratchLengths[0]) } : { warnings, errors, html };
+    result = triangles > 0 ? { properties: indexProperties(scratch[0], scratchLengths[0]) } : { warnings, errors, unknownLengthUnit, html };
   } catch (error) {
     const detail = error?.message;
     const outOfMemory = exhaustedMemory || memoryError.test(detail ?? '');

@@ -233,8 +233,12 @@ internal static partial class Program
         var document = NwcDocument.Open(path, new NwcReaderOptions { KeepStreamCatalog = false });
         var result = NwcSceneReader.Read(document,
             new NwcSceneOptions { ModelKey = Path.GetFileName(path), PreserveGeometry = true });
+        if (result.MetresPerUnit is null) ReportUnknownLengthUnit();
         return (new ViewerDocument(result.Document), [.. document.Diagnostics.Select(ToScene), .. result.Diagnostics]);
     }
+
+    [JSImport("reportUnknownLengthUnit", "scene")]
+    private static partial void ReportUnknownLengthUnit();
 
     private static (NwcAssembly Assembly, IReadOnlyList<SceneDiagnostic> Diagnostics) OpenAssembly(string path, string[] selectedPaths)
     {

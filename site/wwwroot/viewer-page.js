@@ -1,4 +1,4 @@
-import { viewerTheme } from './viewer-theme.js';
+import { viewerSettings, viewerTheme } from './viewer-theme.js';
 
 const dropScript = `<script>
   function reportFirstFrame() {
@@ -37,7 +37,7 @@ export function viewerPage(bytes) {
   if (closeBody === -1) throw new Error('view.pageFailed');
 
   const offset = bytes.length - new TextEncoder().encode(tail.slice(closeBody)).length;
-  return new Blob([bytes.subarray(0, offset), `<style>${viewerTheme}</style>`, dropScript, bytes.subarray(offset)], {
+  return new Blob([bytes.subarray(0, offset), `<style>${viewerTheme}</style>`, viewerSettings, dropScript, bytes.subarray(offset)], {
     type: 'text/html;charset=utf-8'
   });
 }

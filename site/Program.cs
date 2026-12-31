@@ -275,6 +275,7 @@ internal static partial class Program
         }
         // The pages hold triangles only, so lines and points are reported as missing.
         int undrawn = scene.Geometries.Any(g => g.Topology != SceneTopology.Triangles) ? 1 : 0;
+        if (result.MetresPerUnit is null) ReportUnknownLengthUnit();
         ReportDiagnostics(result.Diagnostics.Count(d => d.Severity == SceneSeverity.Warning) + undrawn,
             result.Diagnostics.Count(d => d.Severity == SceneSeverity.Error));
         ReportScene(scene.Elements.Count, scene.Instances.Count, scene.Geometries.Count);
@@ -300,8 +301,12 @@ internal static partial class Program
             throw new InvalidDataException("view.pagedNonTriangles", error);
         }
         var result = NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = name, PreserveGeometry = true });
+        if (result.MetresPerUnit is null) ReportUnknownLengthUnit();
         return (new ViewerDocument(result.Document), result.Diagnostics);
     }
+
+    [JSImport("reportUnknownLengthUnit", "viewer")]
+    private static partial void ReportUnknownLengthUnit();
 #endif
 
     private static void ReportRvtProgress(RvtReadProgress update)

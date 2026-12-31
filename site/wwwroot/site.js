@@ -226,7 +226,9 @@ async function prepareScratch(open) {
 
 function setViewerSource(frame, source) {
   const url = new URL(source);
-  url.hash = new URLSearchParams({ ioextendLang: lang });
+  const settings = new URLSearchParams({ ioextendLang: lang });
+  if (frame.dataset.unknownLengthUnit === '1') settings.set('ioextendUnknownLengthUnit', '1');
+  url.hash = settings;
   frame.dataset.locale = lang;
   frame.src = url;
 }
@@ -249,6 +251,8 @@ function stageFrame(open, files, deadline) {
   frame.hidden = false;
   frame.inert = true;
   frame.classList.add('viewer-loading');
+  if (open.unknownLengthUnit) frame.dataset.unknownLengthUnit = '1';
+  else delete frame.dataset.unknownLengthUnit;
   setViewerSource(frame, open.url ?? pagedViewerUrl);
   open.frame = frame;
   return new Promise((resolve, reject) => {
@@ -444,6 +448,7 @@ async function openFile({ file, source }) {
     } else if (!frame) {
       open.url = URL.createObjectURL(result.html);
     }
+    open.unknownLengthUnit = result.unknownLengthUnit;
     frame ??= await stageFrame(open, pagesFiles);
     open.controller.signal.throwIfAborted();
 
@@ -471,6 +476,9 @@ async function openFile({ file, source }) {
       if (result.missingFiles && canRetryWithFolder) {
         showStatus(message('view.missingFiles'));
         offerFolder(file.name);
+      } else if (result.unknownLengthUnit) {
+        const diagnostic = result.errors ? 'view.readErrors' : result.warnings ? 'view.readWarnings' : null;
+        showStatus(() => [t('view.unknownLengthUnit'), diagnostic && t(diagnostic)].filter(Boolean).join(' '), !!result.errors);
       } else if (result.errors) showStatus(message('view.readErrors'), true);
       else if (result.warnings) showStatus(message('view.readWarnings'));
       else showStatus('');
