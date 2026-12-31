@@ -97,11 +97,16 @@ internal static partial class Program
         // A family opens on the standalone page: it switches the types, and the paged viewer does not.
         bool family = RevitFamily.Is(name);
         using var stream = new BrowserFileStream(length, ReadRange, cacheSectors: revit && useScratch);
+#if !FAST_RVT_READER
+        bool retryNonTriangles = false;
+#endif
 #if LOCAL_MESH_PAGES && !FAST_RVT_READER
         if (usePages && !revit && length >= LargeNavisworksBytes)
         {
-            ReadLargeNavisworks(stream, name);
-            return [];
+            if (ReadLargeNavisworks(stream, name)) return [];
+            stream.Position = 0;
+            retryNonTriangles = true;
+            usePages = false;
         }
 #endif
         using var triangleScratch = revit && !family && useScratch ? OpenReaderScratch(triangles: true) : null;
@@ -109,7 +114,7 @@ internal static partial class Program
         {
             ".rvt" or ".rfa" => ReadRvt(stream, name, triangleScratch),
 #if !FAST_RVT_READER
-            ".nwc" or ".nwd" => ReadNwc(stream, name),
+            ".nwc" or ".nwd" => ReadNwc(stream, name, retryNonTriangles),
 #endif
             _ => throw new InvalidDataException("chooseRvtNwc"),
         };
@@ -227,8 +232,10 @@ internal static partial class Program
 #if LOCAL_MESH_PAGES && !FAST_RVT_READER
     // A larger file may not fit in the browser's memory at once. site.js sends such an NWD here too (isLargeNavisworks in formats.js).
     private const long LargeNavisworksBytes = 32L * 1024 * 1024;
+    // Only retry a moderately sized input, and bound its inflated streams separately (see ReadNwc).
+    private const long MaxNonTriangleRetryBytes = 64L * 1024 * 1024;
 
-    private static void ReadLargeNavisworks(Stream stream, string name)
+    private static bool ReadLargeNavisworks(Stream stream, string name)
     {
         ReportProgress(8, "view.nwcContainer");
         using var geometry = OpenReaderScratch(triangles: true);
@@ -260,22 +267,38 @@ internal static partial class Program
         }
 
         var scene = result.Document;
-        if (!scene.Geometries.Any(g => g.Topology == SceneTopology.Triangles)) throw new InvalidDataException("view.noGeometry");
+        if (scene.Instances.Count == 0) throw new InvalidDataException("view.noGeometry");
+        if (!scene.Geometries.Any(g => g.Topology == SceneTopology.Triangles))
+        {
+            if (stream.Length > MaxNonTriangleRetryBytes) throw new InvalidDataException("view.pagedNonTriangles");
+            return false;
+        }
         // The pages hold triangles only, so lines and points are reported as missing.
         int undrawn = scene.Geometries.Any(g => g.Topology != SceneTopology.Triangles) ? 1 : 0;
         ReportDiagnostics(result.Diagnostics.Count(d => d.Severity == SceneSeverity.Warning) + undrawn,
             result.Diagnostics.Count(d => d.Severity == SceneSeverity.Error));
         ReportScene(scene.Elements.Count, scene.Instances.Count, scene.Geometries.Count);
         WriteCluster(new ViewerDocument(scene));
+        return true;
     }
 #endif
 
 #if !FAST_RVT_READER
-    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadNwc(Stream stream, string name)
+    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadNwc(Stream stream, string name, bool retryNonTriangles)
     {
         ReportProgress(8, "view.nwcContainer");
-        var document = NwcDocument.Open(stream, null, Path.GetFileNameWithoutExtension(name),
-            new InlineProgress<NwcProgress>(ReportNwcProgress), default);
+        NwcDocument document;
+        try
+        {
+            var options = retryNonTriangles ? new NwcReaderOptions { MaxTotalDecompressedBytes = 128L * 1024 * 1024 } : null;
+            document = NwcDocument.Open(stream, options, Path.GetFileNameWithoutExtension(name),
+                new InlineProgress<NwcProgress>(ReportNwcProgress), default);
+        }
+        catch (InvalidDataException error) when (retryNonTriangles)
+        {
+            // The streamed read already found geometry, but it cannot be paged and the ordinary read failed.
+            throw new InvalidDataException("view.pagedNonTriangles", error);
+        }
         var result = NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = name, PreserveGeometry = true });
         return (new ViewerDocument(result.Document), result.Diagnostics);
     }

@@ -24,7 +24,7 @@ const scratchCacheBytes = 512 * 1024 * 1024;
 const clusterMemoryBytes = 1536 * 1024 * 1024;
 const readAheadFileBytes = 64 * 1024 * 1024;
 const localizedErrors = new Set([
-  'emptyFile', 'chooseRvtNwc', 'view.noGeometry', 'view.pageFailed',
+  'emptyFile', 'chooseRvtNwc', 'view.noGeometry', 'view.pagedNonTriangles', 'view.pageFailed',
   'view.profileMissing', 'view.scratchFailed', 'view.rangeRead', 'view.outOfRange',
 ]);
 
