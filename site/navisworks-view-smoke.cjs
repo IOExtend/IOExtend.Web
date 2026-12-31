@@ -5,7 +5,7 @@ const { chromium } = require('playwright');
 
 const [url, smallUnknown, largeUnknown, smallFeet, largeFeet, siblingFeet, smallLines, largeLines, oversizeLines, smallUnknownNwd] = process.argv.slice(2);
 const { NAVISWORKS_NWD_CONTROL: nwdControl, NAVISWORKS_NWD_UNUSED: nwdUnused } = process.env;
-// A triangle model above the paging cutoff and the total inflated-stream limit, but below each per-stream limit.
+// The model of the large unknown fixture with more than 2 GiB of inflated streams in total, each below the limit of one stream.
 const overBudget = process.env.NAVISWORKS_OVER_BUDGET;
 assert(url && (largeLines || (nwdControl && nwdUnused) || overBudget), 'Usage: node navisworks-view-smoke.cjs <site-url> <small-unknown.nwc> <large-unknown.nwc> <small-feet.nwc> <large-feet.nwc> <large-sibling-feet.nwc> <small-lines.nwc> <large-lines.nwc> [oversize-lines.nwc] [small-unknown.nwd]');
 // Both NWD fixtures exceed the paging cutoff and are identical except for the extra unused
@@ -30,7 +30,7 @@ async function main() {
       [smallLines, false, true, false], [largeLines, true, true, false],
       [oversizeLines, true, true, false, /paged viewer only displays triangle meshes/i], [smallUnknownNwd, false, false, true],
       [nwdControl, true, false, true, false, true], [nwdUnused, true, false, true, false, true],
-      [overBudget, true, false, true, /decompressed streams exceed the total limit of 2147483648 bytes/i],
+      [overBudget, true, false, true],
     ]) {
       if (!model) continue;
       const page = await browser.newPage({ locale: 'en-US', serviceWorkers: 'block' });
@@ -70,14 +70,18 @@ async function main() {
           const view = window.__ioviewerMeshLod;
           if (view) {
             const element = view.manifest.elements.find(e => e.min[0] < e.max[0]);
-            return { paged: true, triangles: view.stats().triangles, width: element.max[0] - element.min[0] };
+            return { paged: true, triangles: view.stats().triangles, width: element.max[0] - element.min[0],
+              empty: view.manifest.elements.filter(e => !(e.min[0] < e.max[0])).length };
           }
           const standalone = window.__ioviewer;
           const box = standalone.scene.visibleBox();
           return { paged: false, lines: !!standalone.lines.root.children.length, width: box.max.x - box.min.x };
         });
         assert.equal(geometry.paged, paged);
-        if (paged) assert(geometry.triangles > 0);
+        if (paged) {
+          assert(geometry.triangles > 0);
+          assert.equal(geometry.empty, 0, 'The paged list has elements without geometry.');
+        }
         if (lines) assert(geometry.lines, 'The standalone viewer did not draw the lines.');
         else assert(Math.abs(geometry.width - (unknown ? 3 : 0.9144)) < 1e-4, `Unexpected viewer width: ${geometry.width}`);
         const tool = frame.locator(distance);

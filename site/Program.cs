@@ -243,8 +243,9 @@ internal static partial class Program
         SceneDocument? lastPart = null;
         using (var properties = new BufferedStream(new BrowserScratchStream(BrowserScratch.Properties), 64 * 1024))
         {
-            // Keep the reader's 2 GiB total limit: it holds inflated property streams in memory until tree replay.
-            var options = new NwcSceneOptions { ModelKey = name, PreserveGeometry = true };
+            // The total also counts the geometry that has already gone to the scratch, so it says nothing about the memory in use.
+            // The 4 GiB WebAssembly heap is the bound, and running out of it is reported as view.memory.
+            var options = new NwcSceneOptions { ModelKey = name, PreserveGeometry = true, MaxTotalDecompressedBytes = long.MaxValue };
             result = NwcSceneReader.ReadLarge(stream, options, geometry,
                 part =>
                 {
@@ -265,6 +266,10 @@ internal static partial class Program
                     writer.Write(0); // A zero JSON length introduces an owner ID instead.
                     writer.Write(owner);
                 }
+                // The links above lead to the owners now. Rows without geometry can double the list of the pages, which has a size limit.
+                var drawn = result.Document.Instances.Select(instance => instance.ElementId).ToHashSet();
+                result.Document.Elements.RemoveAll(element => !drawn.Contains(element.Id));
+                foreach (var element in result.Document.Elements) element.ParentId = null;
             }
         }
 
