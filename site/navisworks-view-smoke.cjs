@@ -7,7 +7,9 @@ const [url, smallUnknown, largeUnknown, smallFeet, largeFeet, siblingFeet, small
 const { NAVISWORKS_NWD_CONTROL: nwdControl, NAVISWORKS_NWD_UNUSED: nwdUnused } = process.env;
 // The model of the large unknown fixture with more than 2 GiB of inflated streams in total, each below the limit of one stream.
 const overBudget = process.env.NAVISWORKS_OVER_BUDGET;
-assert(url && (largeLines || (nwdControl && nwdUnused) || overBudget), 'Usage: node navisworks-view-smoke.cjs <site-url> <small-unknown.nwc> <large-unknown.nwc> <small-feet.nwc> <large-feet.nwc> <large-sibling-feet.nwc> <small-lines.nwc> <large-lines.nwc> [oversize-lines.nwc] [small-unknown.nwd]');
+// A large feet model with the placed solid of the other feet fixtures and another element placed as lines only.
+const mixed = process.env.NAVISWORKS_MIXED;
+assert(url && (largeLines || (nwdControl && nwdUnused) || overBudget || mixed), 'Usage: node navisworks-view-smoke.cjs <site-url> <small-unknown.nwc> <large-unknown.nwc> <small-feet.nwc> <large-feet.nwc> <large-sibling-feet.nwc> <small-lines.nwc> <large-lines.nwc> [oversize-lines.nwc] [small-unknown.nwd]');
 // Both NWD fixtures exceed the paging cutoff and are identical except for the extra unused
 // stream (at least 192 MiB inflated) in NAVISWORKS_NWD_UNUSED. Their length unit is unknown.
 assert.equal(!!nwdControl, !!nwdUnused, 'Supply both NWD fixtures for the no-OPFS memory check.');
@@ -30,7 +32,7 @@ async function main() {
       [smallLines, false, true, false], [largeLines, true, true, false],
       [oversizeLines, true, true, false, /paged viewer only displays triangle meshes/i], [smallUnknownNwd, false, false, true],
       [nwdControl, true, false, true, false, true], [nwdUnused, true, false, true, false, true],
-      [overBudget, true, false, true],
+      [overBudget, true, false, true], [mixed, true, false, false],
     ]) {
       if (!model) continue;
       const page = await browser.newPage({ locale: 'en-US', serviceWorkers: 'block' });
@@ -78,6 +80,10 @@ async function main() {
           return { paged: false, lines: !!standalone.lines.root.children.length, width: box.max.x - box.min.x };
         });
         assert.equal(geometry.paged, paged);
+        if (model === mixed) {
+          // The warning about the omitted lines shows that the model is mixed.
+          await page.waitForFunction(() => /may be incomplete/i.test(document.querySelector('#status').textContent));
+        }
         if (paged) {
           assert(geometry.triangles > 0);
           assert.equal(geometry.empty, 0, 'The paged list has elements without geometry.');

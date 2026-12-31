@@ -266,8 +266,10 @@ internal static partial class Program
                     writer.Write(0); // A zero JSON length introduces an owner ID instead.
                     writer.Write(owner);
                 }
-                // The links above lead to the owners now. Rows without geometry can double the list of the pages, which has a size limit.
-                var drawn = result.Document.Instances.Select(instance => instance.ElementId).ToHashSet();
+                // The links above lead to the owners now. Rows the pages cannot draw (no geometry, or only lines and points)
+                // can double their list, which has a size limit.
+                var meshes = result.Document.Geometries.Where(g => g.Topology == SceneTopology.Triangles).Select(g => g.Id).ToHashSet();
+                var drawn = result.Document.Instances.Where(i => meshes.Contains(i.GeometryId)).Select(i => i.ElementId).ToHashSet();
                 result.Document.Elements.RemoveAll(element => !drawn.Contains(element.Id));
                 foreach (var element in result.Document.Elements) element.ParentId = null;
             }
