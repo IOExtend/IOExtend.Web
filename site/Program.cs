@@ -293,7 +293,8 @@ internal static partial class Program
         NwcDocument document;
         try
         {
-            var options = retryNonTriangles ? new NwcReaderOptions { MaxTotalDecompressedBytes = 128L * 1024 * 1024 } : null;
+            var options = new NwcReaderOptions { KeepStreamCatalog = false };
+            if (retryNonTriangles) options.MaxTotalDecompressedBytes = 128L * 1024 * 1024;
             document = NwcDocument.Open(stream, options, Path.GetFileNameWithoutExtension(name),
                 new InlineProgress<NwcProgress>(ReportNwcProgress), default);
         }

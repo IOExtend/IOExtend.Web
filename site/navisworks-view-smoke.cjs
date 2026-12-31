@@ -4,7 +4,11 @@ const { basename } = require('node:path');
 const { chromium } = require('playwright');
 
 const [url, smallUnknown, largeUnknown, smallFeet, largeFeet, siblingFeet, smallLines, largeLines, oversizeLines, smallUnknownNwd] = process.argv.slice(2);
-assert(url && largeLines, 'Usage: node navisworks-view-smoke.cjs <site-url> <small-unknown.nwc> <large-unknown.nwc> <small-feet.nwc> <large-feet.nwc> <large-sibling-feet.nwc> <small-lines.nwc> <large-lines.nwc> [oversize-lines.nwc] [small-unknown.nwd]');
+const { NAVISWORKS_NWD_CONTROL: nwdControl, NAVISWORKS_NWD_UNUSED: nwdUnused } = process.env;
+assert(url && (largeLines || (nwdControl && nwdUnused)), 'Usage: node navisworks-view-smoke.cjs <site-url> <small-unknown.nwc> <large-unknown.nwc> <small-feet.nwc> <large-feet.nwc> <large-sibling-feet.nwc> <small-lines.nwc> <large-lines.nwc> [oversize-lines.nwc] [small-unknown.nwd]');
+// Both NWD fixtures exceed the paging cutoff and are identical except for the extra unused
+// stream (at least 192 MiB inflated) in NAVISWORKS_NWD_UNUSED. Their length unit is unknown.
+assert.equal(!!nwdControl, !!nwdUnused, 'Supply both NWD fixtures for the no-OPFS memory check.');
 const cutoff = 32 * 1024 * 1024;
 const timeout = 90_000;
 const distance = 'button[data-tool="distance"]';
@@ -17,17 +21,34 @@ async function main() {
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   try {
     const failures = [];
-    for (const [model, large, lines, unknown, refused] of [
+    const nwdHeap = [];
+    for (const [model, large, lines, unknown, refused, denyOpfs] of [
       [smallUnknown, false, false, true], [largeUnknown, true, false, true],
       [smallFeet, false, false, false], [largeFeet, true, false, false], [siblingFeet, true, false, false],
       [smallLines, false, true, false], [largeLines, true, true, false],
       [oversizeLines, true, true, false, true], [smallUnknownNwd, false, false, true],
+      [nwdControl, true, false, true, false, true], [nwdUnused, true, false, true, false, true],
     ]) {
       if (!model) continue;
       const page = await browser.newPage({ locale: 'en-US', serviceWorkers: 'block' });
       try {
         assert.equal((await stat(model)).size >= cutoff, large, `Wrong size: ${model}`);
-        const paged = large && !lines;
+        const paged = large && !lines && !denyOpfs;
+        let peak = 0;
+        if (denyOpfs) {
+          await page.addInitScript(() => {
+            StorageManager.prototype.getDirectory = async () => {
+              throw new DOMException('OPFS disabled for this test', 'SecurityError');
+            };
+          });
+          page.on('console', message => {
+            const prefix = 'IOExtend memory ';
+            if (message.text().startsWith(prefix)) {
+              const { wasmBytes } = JSON.parse(message.text().slice(prefix.length));
+              peak = Math.max(peak, wasmBytes);
+            }
+          });
+        }
         await page.goto(url);
         await page.locator('#site-language').selectOption('en');
         await page.locator('#file-input').setInputFiles(model);
@@ -85,6 +106,11 @@ async function main() {
             assert(await frame.getByRole('row', { name: 'Finish painted', exact: true }).isVisible());
           }
         }
+        if (denyOpfs) {
+          assert(peak > 0, 'No reader heap measurements.');
+          nwdHeap.push(peak);
+          geometry.peakWasmBytes = peak;
+        }
         console.log(`PASS ${basename(model)}: ${JSON.stringify(geometry)}`);
       } catch (error) {
         failures.push(new Error(basename(model), { cause: error }));
@@ -93,6 +119,11 @@ async function main() {
       }
     }
     if (failures.length) throw new AggregateError(failures, 'Navisworks viewer regressions');
+    if (nwdUnused) {
+      const [control, unused] = nwdHeap;
+      assert(unused <= control + 64 * 1024 * 1024,
+        `The unused NWD stream grew the ordinary reader heap from ${control} to ${unused} bytes.`);
+    }
   } finally {
     await browser.close();
   }
