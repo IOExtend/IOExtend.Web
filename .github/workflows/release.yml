@@ -12,7 +12,9 @@ on:
       - site/operations/**
       - site/prepare-web-release.mjs
       - site/merge-pages.mjs
+      - site/navisworks-view-smoke.cjs
       - site/published-smoke.cjs
+      - tools/NavisworksSmokeFixture/**
   workflow_dispatch:
 
 permissions:
@@ -134,6 +136,11 @@ jobs:
           trap "kill $!" EXIT
           curl --silent --fail --output /dev/null --retry 10 --retry-connrefused http://127.0.0.1:8976/
           NODE_PATH="$PWD/browser/node_modules" node web/site/published-smoke.cjs http://127.0.0.1:8976/
+          # The paged viewer must not list line-only elements from a mixed model.
+          dotnet run --project web/tools/NavisworksSmokeFixture -c Release --artifacts-path build/navisworks-smoke \
+            "-p:NwcIOSource=$GITHUB_WORKSPACE/nwcio" -- mixed.nwc
+          NODE_PATH="$GITHUB_WORKSPACE/browser/node_modules" NAVISWORKS_MIXED=mixed.nwc \
+            node web/site/navisworks-view-smoke.cjs http://127.0.0.1:8976/
           # No file the site ships holds a family with a program, so the test of the export's writer makes one.
           IOEXTEND_FAMILY_HTML="$GITHUB_WORKSPACE/family.html" dotnet test web/site/tests/IOExtend.Web.Tests \
             "-p:IOViewerSource=$GITHUB_WORKSPACE/ioviewer"
