@@ -28,6 +28,8 @@
     <EmccMaximumHeapSize>4294901760</EmccMaximumHeapSize>
     <EmccStackSize>5242880</EmccStackSize>
     <EmccFlags>$(EmccFlags) --pre-js &quot;$(MSBuildProjectDirectory.Replace('\', '/'))/gc-settings.js&quot;</EmccFlags>
+    <EmccFlags>$(EmccFlags) -Wl,--wrap=_ZN15GCToOSInterface14VirtualReserveEmmjt &quot;$(MSBuildProjectDirectory.Replace('\', '/'))/segment-table.c&quot;</EmccFlags>
+    <EmccFlags>$(EmccFlags) -Wl,--wrap=RhExceptionHandling_FailedAllocation &quot;$(MSBuildProjectDirectory.Replace('\', '/'))/out-of-memory.c&quot;</EmccFlags>
     <NativeAotLlvmVersion>10.0.0-rc.1.26357.1</NativeAotLlvmVersion>
     <DefineConstants>$(DefineConstants);RVT_PARTITION_SCRATCH;LOCAL_MESH_PAGES;NATIVE_AOT_READER</DefineConstants>
   </PropertyGroup>
@@ -39,6 +41,7 @@
     <!-- Without this System.IO.Compression throws at run time, and the readers take that for damaged data. -->
     <DirectPInvoke Include="libSystem.IO.Compression.Native" />
     <PackageReference Include="NwcIO.Scene" Version="0.17.0" />
+    <IlcArg Include="--substitution:$(MSBuildProjectDirectory)/substitutions.xml" />
     <ProjectReference Include="$(IOViewerSource)/src/IOViewer/IOViewer.csproj" />
     <ProjectReference Include="$(RvtIOProgressSource)/src/RvtIO.Scene/RvtIO.Scene.csproj" />
   </ItemGroup>

@@ -1,0 +1,29 @@
+// The collector keeps the table of its segments at the end of the reservation of its own tables. It rounds the end of the heap up
+// to its smallest segment to size that table, and for a heap that reaches the last such step below 4 GB the sum wraps to zero:
+// the table gets no memory of its own and the allocator writes over it, or the next larger table starts out empty. Either way the
+// collection after that loses track of live objects. So past that step every such reservation gets room for a whole table here,
+// and a table that was sized to zero is copied to the next one, which the collector then takes for empty too.
+#include <emscripten/heap.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+// 12 bytes for every step of 4 GB. The segments of native-aot-gc.js need 128 steps or fewer.
+#define TABLE 4096
+
+extern uint8_t *g_gc_lowest_address, *g_gc_highest_address;
+extern void* segment_table __asm__("_ZN3WKS17seg_mapping_tableE");
+extern size_t step_shift __asm__("_ZN3WKS7gc_heap20min_segment_size_shrE");
+
+void* __real__ZN15GCToOSInterface14VirtualReserveEmmjt(size_t size, size_t alignment, uint32_t flags, uint16_t node);
+
+void* __wrap__ZN15GCToOSInterface14VirtualReserveEmmjt(size_t size, size_t alignment, uint32_t flags, uint16_t node)
+{
+    // Segments are reserved with an alignment, the collector's own tables without one, after the segment they have to cover.
+    uintptr_t step = (uintptr_t)1 << step_shift;
+    if (alignment || emscripten_get_heap_size() <= 0 - step) return __real__ZN15GCToOSInterface14VirtualReserveEmmjt(size, alignment, flags, node);
+    uint8_t* tables = __real__ZN15GCToOSInterface14VirtualReserveEmmjt(size + TABLE, alignment, flags, node);
+    int sizedToZero = segment_table && (uintptr_t)g_gc_lowest_address < step && (uintptr_t)g_gc_highest_address > 0 - step;
+    if (tables && sizedToZero) memcpy(tables + size, segment_table, TABLE);
+    return tables;
+}

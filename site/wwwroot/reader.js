@@ -115,7 +115,15 @@ self.onmessage = async ({ data }) => {
       dotnet.withRuntimeOptions(['--no-jiterpreter-traces-enabled']);
     }
     // Mono's WebAssembly heap cannot shrink. Collect temporary RVT decode data before growing it.
-    if (nativeAot) globalThis.IOEXTEND_GC_SETTINGS = relaxed ? readerGc : strictReaderGc;
+    if (nativeAot) {
+      globalThis.IOEXTEND_GC_SETTINGS = relaxed ? readerGc : strictReaderGc;
+      // Called at the first failed allocation, see native-aot/out-of-memory.c. The page stops this worker on the message.
+      globalThis.IOEXTEND_OUT_OF_MEMORY = () => {
+        globalThis.IOEXTEND_OUT_OF_MEMORY = undefined;
+        console.debug('IOExtend gc profile', JSON.stringify({ relaxed, failedAllocation: true }));
+        self.postMessage({ localized: { key: 'view.memory' }, restartStrict: relaxed });
+      };
+    }
     const runtime = revit && !nativeAot
       ? dotnet.withEnvironmentVariable('MONO_GC_PARAMS', relaxed ? relaxedGcParams : rvtGcParams)
       : dotnet;

@@ -1,0 +1,10 @@
+<!-- The shared array pools trim themselves from a finalizer after every full collection. In WebAssembly finalizers run at once on
+     the thread that allocated, and the trimming allocates. With the heap full each of these allocations collects again and queues
+     the finalizer again, so the read never ends and never reports that memory ran out. -->
+<linker>
+  <assembly fullname="System.Private.CoreLib">
+    <type fullname="System.Gen2GcCallback">
+      <method signature="System.Void Register(System.Func`2&lt;System.Object,System.Boolean&gt;,System.Object)" body="stub" />
+    </type>
+  </assembly>
+</linker>
