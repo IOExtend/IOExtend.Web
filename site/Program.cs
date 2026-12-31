@@ -243,7 +243,9 @@ internal static partial class Program
         SceneDocument? lastPart = null;
         using (var properties = new BufferedStream(new BrowserScratchStream(BrowserScratch.Properties), 64 * 1024))
         {
-            result = NwcSceneReader.ReadLarge(stream, new NwcSceneOptions { ModelKey = name, PreserveGeometry = true }, geometry,
+            // The library stops at 2 GiB of decompressed data by default, and a model of any size is read here.
+            var options = new NwcSceneOptions { ModelKey = name, PreserveGeometry = true, MaxTotalDecompressedBytes = long.MaxValue };
+            result = NwcSceneReader.ReadLarge(stream, options, geometry,
                 part =>
                 {
                     ReportProgress(72, "view.nwcProperties");

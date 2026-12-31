@@ -22,7 +22,7 @@ permissions:
 env:
   RVTIO: f39fc1f445dd47dd201279e0a2db05907089fedc
   IOVIEWER: 2f6e2b423a6794a54f415c33b1a7e77861aed795
-  NWCIO: 306e7841d020d9becfc61dda1339769760fca8e5
+  NWCIO: 1f7e2c3b09ede5dd4c1e9d884d352606448f136b
 
 jobs:
   build:

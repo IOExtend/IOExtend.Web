@@ -3,13 +3,14 @@ const { stat } = require('node:fs/promises');
 const { basename } = require('node:path');
 const { chromium } = require('playwright');
 
-const [url, smallUnknown, largeUnknown, smallFeet, largeFeet, smallLines, largeLines, oversizeLines, smallUnknownNwd] = process.argv.slice(2);
-assert(url && largeLines, 'Usage: node navisworks-view-smoke.cjs <site-url> <small-unknown.nwc> <large-unknown.nwc> <small-feet.nwc> <large-feet.nwc> <small-lines.nwc> <large-lines.nwc> [oversize-lines.nwc] [small-unknown.nwd]');
+const [url, smallUnknown, largeUnknown, smallFeet, largeFeet, siblingFeet, smallLines, largeLines, oversizeLines, smallUnknownNwd] = process.argv.slice(2);
+assert(url && largeLines, 'Usage: node navisworks-view-smoke.cjs <site-url> <small-unknown.nwc> <large-unknown.nwc> <small-feet.nwc> <large-feet.nwc> <large-sibling-feet.nwc> <small-lines.nwc> <large-lines.nwc> [oversize-lines.nwc] [small-unknown.nwd]');
 const cutoff = 32 * 1024 * 1024;
 const timeout = 90_000;
 const distance = 'button[data-tool="distance"]';
-// Triangle fixtures span three source units in X. The paged feet fixture has a placed solid under
-// Fire wall, with Fire rating = 2h on Fire wall and Finish = painted on the solid itself.
+// Triangle fixtures span three source units in X. Both paged feet fixtures have a placed solid owned by
+// Fire wall, with Fire rating = 2h on Fire wall and Finish = painted on the solid itself. In one the solid
+// is a child of Fire wall; in the sibling one it is a later sibling that repeats the element of Fire wall.
 
 async function main() {
   const browser = await chromium.launch({ executablePath: process.env.VIEWER_CHROME,
@@ -18,7 +19,7 @@ async function main() {
     const failures = [];
     for (const [model, large, lines, unknown, refused] of [
       [smallUnknown, false, false, true], [largeUnknown, true, false, true],
-      [smallFeet, false, false, false], [largeFeet, true, false, false],
+      [smallFeet, false, false, false], [largeFeet, true, false, false], [siblingFeet, true, false, false],
       [smallLines, false, true, false], [largeLines, true, true, false],
       [oversizeLines, true, true, false, true], [smallUnknownNwd, false, false, true],
     ]) {
