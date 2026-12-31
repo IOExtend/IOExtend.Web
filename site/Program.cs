@@ -256,7 +256,8 @@ internal static partial class Program
                 new InlineProgress<NwcProgress>(ReportNwcProgress));
             // The paged tree is flat. Keep the streamed owner links alongside the property rows, not in memory.
             // A whole-document callback already sends the ordinary scene, whose ParentId is a general tree link.
-            if (!ReferenceEquals(lastPart, result.Document))
+            bool streamed = !ReferenceEquals(lastPart, result.Document);
+            if (streamed)
             {
                 using var writer = new BinaryWriter(properties, System.Text.Encoding.UTF8, leaveOpen: true);
                 foreach (var element in result.Document.Elements)
@@ -266,12 +267,23 @@ internal static partial class Program
                     writer.Write(0); // A zero JSON length introduces an owner ID instead.
                     writer.Write(owner);
                 }
-                // The links above lead to the owners now. Rows the pages cannot draw (no geometry, or only lines and points)
-                // can double their list, which has a size limit.
-                var meshes = result.Document.Geometries.Where(g => g.Topology == SceneTopology.Triangles).Select(g => g.Id).ToHashSet();
-                var drawn = result.Document.Instances.Where(i => meshes.Contains(i.GeometryId)).Select(i => i.ElementId).ToHashSet();
-                result.Document.Elements.RemoveAll(element => !drawn.Contains(element.Id));
+            }
+            // Rows the pages cannot draw (no geometry, or only lines and points) can double their list, which has a size
+            // limit. This applies to the whole-document callback too, which is used when the cache has no tree.
+            var meshes = result.Document.Geometries.Where(g => g.Topology == SceneTopology.Triangles).Select(g => g.Id).ToHashSet();
+            var drawn = result.Document.Instances.Where(i => meshes.Contains(i.GeometryId)).Select(i => i.ElementId).ToHashSet();
+            result.Document.Elements.RemoveAll(element => !drawn.Contains(element.Id));
+            if (streamed)
+            {
+                // The owner links above lead to the owners now.
                 foreach (var element in result.Document.Elements) element.ParentId = null;
+            }
+            else
+            {
+                // Keep the general tree, but do not point at a row that was removed.
+                var kept = result.Document.Elements.Select(element => element.Id).ToHashSet();
+                foreach (var element in result.Document.Elements)
+                    if (element.ParentId is long parent && !kept.Contains(parent)) element.ParentId = null;
             }
         }
 
