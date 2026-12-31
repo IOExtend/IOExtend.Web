@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { viewerTheme } from './wwwroot/viewer-theme.js';
+import { viewerSettings, viewerTheme } from './wwwroot/viewer-theme.js';
 
 const viewer = resolve(process.argv[2], 'src/IOViewer/Viewer');
 const { build } = createRequire(resolve(viewer, 'package.json'))('esbuild');
@@ -52,6 +52,7 @@ ${viewerTheme}
   <div id="ioviewer-message" role="alert" hidden></div>
   <div id="ioviewer-status"></div>
 </div>
+${viewerSettings}
 <script type="module">${outputFiles[0].text.replace(/<\/script/gi, '<\\/script')}</script>
 </html>
 `;

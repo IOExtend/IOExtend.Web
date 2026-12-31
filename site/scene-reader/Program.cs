@@ -209,21 +209,36 @@ internal static partial class Program
         Path.GetFileName(path).ToLowerInvariant() is "cloud.js" or "metadata.json" or "ept.json" or "tileset.json";
 
     // The generic probe can fail on long manifests in AOT. Opening the folder can select a different dataset.
-    private static PclDocument OpenPoints(string path, bool faroFolder, PclReadOptions? options = null) =>
-        faroFolder ? FaroFlsDocument.Open(path, options) : Path.GetFileName(path).ToLowerInvariant() switch
+    private static PclDocument OpenPoints(string path, bool faroFolder, PclReadOptions? options = null)
+    {
+        try
         {
-            "cloud.js" or "metadata.json" => PotreeDocument.Open(path, options),
-            "ept.json" => EptDocument.Open(path, options),
-            "tileset.json" => Tiles3dDocument.Open(path, options),
-            _ => PclFile.Open(path, options),
-        };
+            return faroFolder ? FaroFlsDocument.Open(path, options) : Path.GetFileName(path).ToLowerInvariant() switch
+            {
+                "cloud.js" or "metadata.json" => PotreeDocument.Open(path, options),
+                "ept.json" => EptDocument.Open(path, options),
+                "tileset.json" => Tiles3dDocument.Open(path, options),
+                _ => PclFile.Open(path, options),
+            };
+        }
+        // A PTG file is a scan or a list of scans, so only opening it tells whether it needs the others.
+        catch (FileNotFoundException error) when (Path.GetExtension(path).Equals(".ptg", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("view.missingFiles", error);
+        }
+    }
 
     private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadNwd(string path)
     {
         var document = NwcDocument.Open(path, new NwcReaderOptions { KeepStreamCatalog = false });
-        var result = NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = Path.GetFileName(path) });
+        var result = NwcSceneReader.Read(document,
+            new NwcSceneOptions { ModelKey = Path.GetFileName(path), PreserveGeometry = true });
+        if (result.MetresPerUnit is null) ReportUnknownLengthUnit();
         return (new ViewerDocument(result.Document), [.. document.Diagnostics.Select(ToScene), .. result.Diagnostics]);
     }
+
+    [JSImport("reportUnknownLengthUnit", "scene")]
+    private static partial void ReportUnknownLengthUnit();
 
     private static (NwcAssembly Assembly, IReadOnlyList<SceneDiagnostic> Diagnostics) OpenAssembly(string path, string[] selectedPaths)
     {

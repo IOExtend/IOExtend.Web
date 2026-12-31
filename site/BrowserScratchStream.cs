@@ -1,8 +1,11 @@
 using System.Runtime.InteropServices.JavaScript;
 using System.Runtime.Versioning;
 
+/// <summary>The scratch files of a reader. The export has the first two.</summary>
+internal enum BrowserScratch { Partitions, Triangles, Properties }
+
 [SupportedOSPlatform("browser")]
-internal sealed partial class BrowserScratchStream(bool triangles = false) : Stream
+internal sealed partial class BrowserScratchStream(BrowserScratch storage = BrowserScratch.Partitions) : Stream
 {
     public override bool CanRead => true;
     public override bool CanSeek => true;
@@ -74,19 +77,25 @@ internal sealed partial class BrowserScratchStream(bool triangles = false) : Str
 
 #if MODEL_EXPORT
     private int Transfer(long offset, int address, int count, bool writing) =>
-        TransferScratch(triangles ? 1 : 0, offset, address, count, writing);
+        TransferScratch((int)storage, offset, address, count, writing);
 
     [JSImport("scratchTransfer", "operation")]
     private static partial int TransferScratch(int slot, [JSMarshalAs<JSType.Number>] long offset, int address, int count, bool writing);
 #else
-    private int Transfer(long offset, int address, int count, bool writing) => triangles
-        ? TransferTriangles(offset, address, count, writing)
-        : TransferPartitions(offset, address, count, writing);
+    private int Transfer(long offset, int address, int count, bool writing) => storage switch
+    {
+        BrowserScratch.Triangles => TransferTriangles(offset, address, count, writing),
+        BrowserScratch.Properties => TransferProperties(offset, address, count, writing),
+        _ => TransferPartitions(offset, address, count, writing),
+    };
 
     [JSImport("scratchTransfer", "viewer")]
     private static partial int TransferPartitions([JSMarshalAs<JSType.Number>] long offset, int address, int count, bool writing);
 
     [JSImport("triangleTransfer", "viewer")]
     private static partial int TransferTriangles([JSMarshalAs<JSType.Number>] long offset, int address, int count, bool writing);
+
+    [JSImport("propertyTransfer", "viewer")]
+    private static partial int TransferProperties([JSMarshalAs<JSType.Number>] long offset, int address, int count, bool writing);
 #endif
 }

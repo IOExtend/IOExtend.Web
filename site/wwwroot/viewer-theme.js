@@ -1,3 +1,9 @@
+// Both viewer templates run in sandboxed frames. Read this setting before their toolbars mount.
+export const viewerSettings = `<script>
+  if (new URLSearchParams(location.hash.slice(1)).get('ioextendUnknownLengthUnit') === '1')
+    document.documentElement.classList.add('ioextend-unknown-length-unit');
+</script>`;
+
 export const viewerTheme = `
   :root {
     --panel: #191e27f5;
@@ -14,6 +20,7 @@ export const viewerTheme = `
   .ioviewer-rail-button.active, .ioviewer-tool.active {
     box-shadow: inset 0 -2px #08465b;
   }
+  .ioextend-unknown-length-unit .ioviewer-toolbar-group:has(button[data-tool="distance"]) { display: none; }
   /* Reduce wrapping on short phone-sized frames without shrinking the buttons. */
   @media (max-width: 599px) and (max-height: 400px) {
     .ioviewer-toolbar {

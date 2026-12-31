@@ -62,7 +62,7 @@ RVT, RFA и NWC читает основной обработчик `reader.js`. 
 Для постраничного просмотра и экспорта с OPFS используйте исходники RvtIO с поддержкой `BrowserInflatePartitionMembersInto`. Во время чтения одного файла ядро повторно использует два буфера размером до 32 МиБ каждый. Браузер получает только заполненную часть входного буфера и записывает ответ в выделенный для него диапазон. Профили `IOExtendFastReader` и `IOExtendParallelReader` сохраняют прежний интерфейс обмена массивами.
 
 ```powershell
-dotnet publish -c Release -o publish-web -p:RvtIOProgressSource=/path/to/RvtIO -p:IOViewerSource=/path/to/IOViewer
+dotnet publish -c Release -o publish-web -p:RvtIOProgressSource=/path/to/RvtIO -p:NwcIOSource=/path/to/NwcIO -p:IOViewerSource=/path/to/IOViewer
 python -m http.server 8976 --bind 127.0.0.1 --directory publish-web/wwwroot
 ```
 
@@ -71,7 +71,7 @@ python -m http.server 8976 --bind 127.0.0.1 --directory publish-web/wwwroot
 Для релиза соберите AOT-версию в отдельный каталог и откройте статический сервер в каталоге `publish-web-aot/wwwroot`.
 
 ```powershell
-dotnet publish -c Release -o publish-web-aot -p:IOExtendAot=true -p:RvtIOProgressSource=/path/to/RvtIO -p:IOViewerSource=/path/to/IOViewer
+dotnet publish -c Release -o publish-web-aot -p:IOExtendAot=true -p:RvtIOProgressSource=/path/to/RvtIO -p:NwcIOSource=/path/to/NwcIO -p:IOViewerSource=/path/to/IOViewer
 ```
 
 AOT-сборка берёт из `aot/rvtio-scene.aotprofile` список обобщённых методов, которые выполняет чтение RVT. Без него
@@ -178,8 +178,8 @@ Service Worker. При первом посещении он перезагруж
 исходники и тот же интерфейс JavaScript. Соберите его и передайте папку с результатом сборке сайта:
 
 ```powershell
-dotnet publish native-aot/IOExtend.Reader.csproj -c Release -o ../artifacts/reader -p:RvtIOProgressSource=/path/to/RvtIO -p:IOViewerSource=/path/to/IOViewer
-dotnet publish IOExtend.Web.csproj -c Release -o publish-web-aot -p:IOExtendAot=false "-p:IOExtendNativeReader=$(Resolve-Path ../artifacts/reader)" -p:RvtIOProgressSource=/path/to/RvtIO -p:IOViewerSource=/path/to/IOViewer
+dotnet publish native-aot/IOExtend.Reader.csproj -c Release -o ../artifacts/reader -p:RvtIOProgressSource=/path/to/RvtIO -p:NwcIOSource=/path/to/NwcIO -p:IOViewerSource=/path/to/IOViewer
+dotnet publish IOExtend.Web.csproj -c Release -o publish-web-aot -p:IOExtendAot=false "-p:IOExtendNativeReader=$(Resolve-Path ../artifacts/reader)" -p:RvtIOProgressSource=/path/to/RvtIO -p:NwcIOSource=/path/to/NwcIO -p:IOViewerSource=/path/to/IOViewer
 ```
 
 Пакеты `Microsoft.DotNet.ILCompiler.LLVM` публикуются в экспериментальном источнике NuGet
@@ -198,15 +198,15 @@ dotnet publish IOExtend.Web.csproj -c Release -o publish-web-aot -p:IOExtendAot=
 
 ## Экспорт, даунгрейд и остальные форматы просмотра
 
-Команда `Publish.ps1` ниже собирает и `scene-reader/`, а ядра для него берёт из NuGet. Чтобы собрать только его, опубликуйте проект и скопируйте результат в `wwwroot/scene-reader` готового сайта. Прежнюю папку `scene-reader` перед этим удалите. Затем обновите ссылки на загрузчик:
+Команда `Publish.ps1` ниже собирает и `scene-reader/`, а ядра для него берёт из NuGet, кроме NwcIO: оно собирается из исходников. С `-DwgIOSource`, `-IfcIOSource`, `-PclIOSource` и `-IOViewerSource` из исходников собираются и DwgIO, IfcIO, PclIO и IOViewer. Чтобы собрать только его, опубликуйте проект и скопируйте результат в `wwwroot/scene-reader` готового сайта. Прежнюю папку `scene-reader` перед этим удалите. Затем обновите ссылки на загрузчик:
 
 ```powershell
-dotnet publish scene-reader -c Release -o ../artifacts/scene-reader
+dotnet publish scene-reader -c Release -o ../artifacts/scene-reader -p:NwcIOSource=/path/to/NwcIO
 Copy-Item ../artifacts/scene-reader/wwwroot publish-web/wwwroot/scene-reader -Recurse
 node prepare-web-release.mjs publish-web/wwwroot
 ```
 
-После публикации сайта соберите браузерные обработчики в тот же `wwwroot`. Нужен .NET 11 SDK с рабочей нагрузкой `wasm-tools`: просмотр остальных форматов собирается под .NET 11. Для экспорта используйте ту же ревизию RvtIO, что и для просмотра, и NwcIO v0.22.0 (`bf51cf9`, проверено сборкой на RvtIO main после слияния ядра браузерного чтения). RvtIO сам подключает BouncyCastle.Cryptography 2.7.0, поэтому `operations/compat/BrowserRvt.targets` добавляет только замену MD5 для IFC. Для даунгрейда укажите исходники RvtIO с поддержкой `downgrade --allow-loss`. Потоковый писатель проверен на коммите `391ecf13`. [RvtIO #365](https://github.com/IOExtend/RvtIO/pull/365)
+После публикации сайта соберите браузерные обработчики в тот же `wwwroot`. Нужен .NET 11 SDK с рабочей нагрузкой `wasm-tools`: просмотр остальных форматов собирается под .NET 11. Для экспорта используйте ту же ревизию RvtIO, что и для просмотра, и ревизию NwcIO из `.github/workflows/release.yml`. RvtIO сам подключает BouncyCastle.Cryptography 2.7.0, поэтому `operations/compat/BrowserRvt.targets` добавляет только замену MD5 для IFC. Для даунгрейда укажите исходники RvtIO с поддержкой `downgrade --allow-loss`. Потоковый писатель проверен на коммите `391ecf13`. [RvtIO #365](https://github.com/IOExtend/RvtIO/pull/365)
 
 ```powershell
 ./operations/Publish.ps1 -Site ./publish-web/wwwroot -Build ./obj/site-tools -RvtIOProgressSource /path/to/RvtIO-export -NwcIOSource /path/to/NwcIO -DowngradeSource /path/to/RvtIO-downgrade
@@ -286,7 +286,7 @@ Pull request, который меняет сборку, проходит те ж
 быть достаточно открыть страницу и выбрать файл. GitHub Pages используется для раздачи файлов приложения.
 Модели RVT размером порядка 300 МБ и выше входят в целевой сценарий и требуют проверки на реальных проектах.
 
-Браузер запускает RvtIO.Scene или NwcIO.Scene в отдельном Web Worker через .NET WebAssembly. Адаптер формирует IOScene, а IOViewer рендерит результат через WebGL 2. Файл модели остаётся в браузере. Для RVT с поддержкой OPFS ядро читает и пишет временные данные порциями. Однопоточная сборка с `IOExtendPooledGc=true` использует общий буфер до 512 МиБ вне линейной памяти WebAssembly. Когда поток исчерпывает доступную память буфера, браузер переносит его содержимое в OPFS. Для архива сцены просмотрщик записывает большой начальный блок целиком и повторно использует его память как кэш страниц по 64 КиБ. Эта память входит в общий лимит до сброса или закрытия архива. Если браузер не поддерживает расширяемые буферы, оба потока сразу работают через OPFS. После сборки записей Revit временный поток сегментов освобождается перед построением сеток.
+Браузер запускает RvtIO.Scene или NwcIO.Scene в отдельном Web Worker через .NET WebAssembly. Адаптер формирует IOScene, а IOViewer рендерит результат через WebGL 2. Файл модели остаётся в браузере. Для RVT с поддержкой OPFS ядро читает и пишет временные данные порциями. В постраничном режиме для NWC и NWD от 32 МиБ ядро записывает геометрию и обработанные свойства в OPFS, а в дереве остаются только элементы с треугольниками. Свойства владельца показываются у его элементов с геометрией. Линии и точки таких моделей не показываются, и сайт об этом предупреждает. Модель, в которой есть только линии или точки, открывается в обычном просмотрщике, если файл не больше 64 МиБ, а его потоки занимают после распаковки не больше 128 МиБ. Однопоточная сборка с `IOExtendPooledGc=true` использует общий буфер до 512 МиБ вне линейной памяти WebAssembly. Когда поток исчерпывает доступную память буфера, браузер переносит его содержимое в OPFS. Для архива сцены просмотрщик записывает большой начальный блок целиком и повторно использует его память как кэш страниц по 64 КиБ. Эта память входит в общий лимит до сброса или закрытия архива. Если браузер не поддерживает расширяемые буферы, оба потока сразу работают через OPFS. После сборки записей Revit временный поток сегментов освобождается перед построением сеток.
 
 Ядро дописывает временные потоки, продлевает зарезервированные участки многих записей по очереди и читает их обратно вразброс небольшими порциями. Каждое обращение к временному потоку уходит в JS. Поэтому просмотр и экспорт RVT и RFA в IFC, HTML, GLB и OBJ держат перед каждым потоком 64 страницы по 64 КиБ (`ScratchPageStream`). Страница читается из JS один раз, а изменённая страница записывается, когда покидает кэш. Прежде просмотр ставил перед потоком `BufferedStream`, который перечитывал весь свой буфер при каждом промахе и сбрасывал записи при каждом чтении в другом месте, а экспорт передавал в JS каждое обращение ядра.
 

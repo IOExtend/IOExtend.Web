@@ -37,3 +37,26 @@ test('rejects truncated records and a record of another element', async () => {
   await assert.rejects(readProperties(source, '7'), /Mismatched/);
   await assert.rejects(readProperties(source, '7', AbortSignal.abort()), { name: 'AbortError' });
 });
+
+test('shows a placed solid’s own properties and the properties of its owner', async () => {
+  const owner = 9007199254740993n;
+  const file = propertyFile([
+    [owner, `{"id":"${owner}","name":"Wall","properties":{"Element":{"Rating":"2h"}}}`],
+    [7n, '{"id":"7","properties":{"Element":{"Rating":"leaf"}}}'],
+  ]);
+  const link = Buffer.alloc(20);
+  link.writeBigInt64LE(7n);
+  link.writeBigInt64LE(owner, 12);
+  const blob = new Blob([file.blob, link]);
+  const read = (target, { at }) => {
+    if (at < file.bytes.length) return file.read(target, { at });
+    const part = link.subarray(at - file.bytes.length, at - file.bytes.length + target.length);
+    target.set(part);
+    return part.length;
+  };
+  const index = indexProperties({ read }, blob.size);
+  assert.deepEqual(await readProperties({ file: blob, index }, '7'), {
+    Element: { Rating: 'leaf' }, 'Wall · Element': { Rating: '2h' },
+  });
+  assert.throws(() => indexProperties({ read }, blob.size - 1), /view.scratchFailed/);
+});
