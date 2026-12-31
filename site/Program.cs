@@ -305,8 +305,12 @@ internal static partial class Program
         }
         var result = NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = name, PreserveGeometry = true });
         if (result.MetresPerUnit is null) ReportUnknownLengthUnit();
-        return (new ViewerDocument(result.Document), result.Diagnostics);
+        return (new ViewerDocument(result.Document), [.. document.Diagnostics.Select(ToSceneDiagnostic), .. result.Diagnostics]);
     }
+
+    private static SceneDiagnostic ToSceneDiagnostic(NwcDiagnostic diagnostic) => new(
+        diagnostic.Severity == NwcDiagnosticSeverity.Error ? SceneSeverity.Error : SceneSeverity.Warning,
+        diagnostic.Code, diagnostic.Message);
 
     [JSImport("reportUnknownLengthUnit", "viewer")]
     private static partial void ReportUnknownLengthUnit();
