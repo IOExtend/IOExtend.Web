@@ -388,6 +388,7 @@ internal static partial class Runner
             }),
 #if RVT_PARTITION_SCRATCH
             ReadSourceSceneGeometry = true,
+            IncludeReinforcementMeshes = true,
             MeshProgress = new InlineProgress<(int Completed, int Total)>(update =>
                 ReportProgress("meshes", update.Completed, update.Total)),
 #endif

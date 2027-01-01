@@ -19,6 +19,7 @@ public static partial class Entry
         {
             ModelKey = name,
             ReadSourceSceneGeometry = true,
+            IncludeReinforcementMeshes = true,
             CreatePartitionScratch = () => OpenScratch("/tmp/aot-profile.partitions"),
         };
         var result = RvtSceneReader.ReadStream(stream, options, triangles);

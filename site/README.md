@@ -46,7 +46,7 @@ RVT, RFA и NWC читает основной обработчик `reader.js`. 
 ## Запуск
 
 Соберите проект с .NET 11 SDK с рабочей нагрузкой `wasm-tools` и запустите статический сервер в папке с результатом. Обычная сборка Release компилирует ядро AOT, а Debug использует интерпретатор. Для сборки Release с интерпретатором добавьте `-p:IOExtendAot=false`.
-Для сборки с временным хранилищем используйте исходники RvtIO с поддержкой `RvtSceneOptions.ReadSourceSceneGeometry`. Чтобы подключить постраничный просмотр, подготовьте зависимости Node.js в исходниках IOViewer и передайте обе папки при сборке. [RvtIO PR #308](https://github.com/IOExtend/RvtIO/pull/308) · [IOViewer PR #81](https://github.com/IOExtend/IOViewer/pull/81)
+Для сборки с временным хранилищем используйте исходники RvtIO с поддержкой `RvtSceneOptions.ReadSourceSceneGeometry` и `RvtSceneOptions.IncludeReinforcementMeshes`. Чтобы подключить постраничный просмотр, подготовьте зависимости Node.js в исходниках IOViewer и передайте обе папки при сборке. [RvtIO PR #308](https://github.com/IOExtend/RvtIO/pull/308) · [IOViewer PR #81](https://github.com/IOExtend/IOViewer/pull/81)
 [Прогресс чтения](https://github.com/IOExtend/RvtIO/pull/304), [ограничение временных результатов декодирования](https://github.com/IOExtend/RvtIO/pull/305), [чтение RVT из потока](https://github.com/IOExtend/RvtIO/pull/306), [чтение страниц RVT без копии потока](https://github.com/IOExtend/RvtIO/pull/307).
 
 Подготовка обзорных страниц использует до четырёх браузерных воркеров. Для этого сборке нужны исходники IOViewer с экспортом `buildLocalMeshPackageFromHandle` из `meshStorage.js`. С прежней версией IOViewer страницы подготавливаются последовательно.
