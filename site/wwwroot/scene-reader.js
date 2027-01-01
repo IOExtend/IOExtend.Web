@@ -18,6 +18,7 @@ self.onmessage = async ({ data: { files, path, faroFolder = false, format, suffi
   };
 
   let scene = {};
+  let unknownLengthUnit = false;
   let result;
   let storage;
   try {
@@ -50,8 +51,9 @@ self.onmessage = async ({ data: { files, path, faroFolder = false, format, suffi
           return null;
         }
       },
+      reportUnknownLengthUnit() { unknownLengthUnit = true; },
       reportScene(elements, instances, geometries, warnings, errors, missingFiles) {
-        scene = { warnings, errors, missingFiles };
+        scene = { warnings, errors, missingFiles, unknownLengthUnit };
         console.debug('IOExtend scene', JSON.stringify({ elements, instances, geometries, ...scene }));
         self.postMessage({ progress: { percent: 96, key: 'view.prepare', phase: 'encode', bytesRead: total } });
       },

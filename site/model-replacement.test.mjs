@@ -34,6 +34,7 @@ class Element extends EventTarget {
   toggleAttribute() {}
   remove() {}
   focus() {}
+  getBoundingClientRect() {}
   // The viewer page of a staged frame reports that it is ready.
   after(frame) {
     queueMicrotask(() => window.dispatchEvent(Object.assign(new Event('message'),

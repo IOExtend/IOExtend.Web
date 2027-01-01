@@ -1,6 +1,6 @@
 import { formatNumber, lang, localize, message, setupLanguage, t } from './i18n.js';
 import { distinctDroppedPaths, droppedFiles } from './dropped-files.js';
-import { canView, extensionOf, findModels, isRevit, needsFolder, usesMainReader, viewerFormats } from './formats.js';
+import { canView, extensionOf, findModels, isLargeNavisworks, isRevit, needsFolder, usesMainReader, viewerFormats } from './formats.js';
 import { isModelSelectionLocked, selectModelFile, sourceGeometryWorkers } from './operations.js';
 import * as readerProfile from './reader-profile.js';
 import { cleanAbandonedScratch, createScratch, disposeScratch } from './scratch-directory.js';
@@ -219,14 +219,16 @@ function followProperties({ scratch, started }, worker) {
 }
 
 async function prepareScratch(open) {
-  if (!isRevit(open.file.name)) return;
+  if (!isRevit(open.file.name) && !isLargeNavisworks(open.file)) return;
   open.scratch = await createScratch('ioviewer-open', open.controller.signal);
   return open.scratch?.directory;
 }
 
 function setViewerSource(frame, source) {
   const url = new URL(source);
-  url.hash = new URLSearchParams({ ioextendLang: lang });
+  const settings = new URLSearchParams({ ioextendLang: lang });
+  if (frame.dataset.unknownLengthUnit === '1') settings.set('ioextendUnknownLengthUnit', '1');
+  url.hash = settings;
   frame.dataset.locale = lang;
   frame.src = url;
 }
@@ -249,6 +251,8 @@ function stageFrame(open, files, deadline) {
   frame.hidden = false;
   frame.inert = true;
   frame.classList.add('viewer-loading');
+  if (open.unknownLengthUnit) frame.dataset.unknownLengthUnit = '1';
+  else delete frame.dataset.unknownLengthUnit;
   setViewerSource(frame, open.url ?? pagedViewerUrl);
   open.frame = frame;
   return new Promise((resolve, reject) => {
@@ -280,6 +284,7 @@ function stageFrame(open, files, deadline) {
     const timer = deadline && setTimeout(() => failed('Viewer iframe did not report readiness.'), deadline);
     window.addEventListener('message', receive);
     viewer.after(frame);
+    frame.getBoundingClientRect(); // lay the frame out now: a small page can start before it has a size
   });
 }
 
@@ -311,7 +316,7 @@ function offerFolder(name) {
 }
 
 function selectModel({ file, path, faroFolder, loose }, files) {
-  selectModelFile(file, !faroFolder && usesMainReader(file.name) ? undefined : { path, files, faroFolder, loose });
+  selectModelFile(file, !faroFolder && usesMainReader(file) ? undefined : { path, files, faroFolder, loose });
 }
 
 function showModelChoices(selected = 0) {
@@ -346,7 +351,7 @@ function selectViewerFiles(files, wanted) {
 
 async function openFile({ file, source }) {
   const started = performance.now();
-  const mainReader = !source?.faroFolder && usesMainReader(file.name);
+  const mainReader = !source?.faroFolder && usesMainReader(file);
   if (mainReader && threaded && (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined')) {
     if (!fallbackReader) {
       showStatus(message('workerFailed'), true);
@@ -443,6 +448,7 @@ async function openFile({ file, source }) {
     } else if (!frame) {
       open.url = URL.createObjectURL(result.html);
     }
+    open.unknownLengthUnit = result.unknownLengthUnit;
     frame ??= await stageFrame(open, pagesFiles);
     open.controller.signal.throwIfAborted();
 
@@ -470,6 +476,9 @@ async function openFile({ file, source }) {
       if (result.missingFiles && canRetryWithFolder) {
         showStatus(message('view.missingFiles'));
         offerFolder(file.name);
+      } else if (result.unknownLengthUnit) {
+        const diagnostic = result.errors ? 'view.readErrors' : result.warnings ? 'view.readWarnings' : null;
+        showStatus(() => [t('view.unknownLengthUnit'), diagnostic && t(diagnostic)].filter(Boolean).join(' '), !!result.errors);
       } else if (result.errors) showStatus(message('view.readErrors'), true);
       else if (result.warnings) showStatus(message('view.readWarnings'));
       else showStatus('');

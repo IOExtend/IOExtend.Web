@@ -132,7 +132,9 @@ function isCompanion(path, project, includeTiles) {
 
 export const canView = name => viewerFormats.includes(extensionOf(name)) || datasetFiles.has(name.toLowerCase());
 export const needsFolder = name => folderFormats.has(extensionOf(name)) || datasetFiles.has(name.toLowerCase());
-export const usesMainReader = name => isRevit(name) || extensionOf(name) === '.nwc';
+// The main reader keeps such a model on disk instead of in memory (LargeNavisworksBytes in Program.cs).
+export const isLargeNavisworks = ({ name, size }) => ['.nwc', '.nwd'].includes(extensionOf(name)) && size >= 32 * 1024 * 1024;
+export const usesMainReader = file => isRevit(file.name) || extensionOf(file.name) === '.nwc' || isLargeNavisworks(file);
 
 /**
  * Finds what to open among `{ file, path }` items: the projects that join other files and the models beside them, or else

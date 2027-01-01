@@ -328,7 +328,7 @@ internal static partial class Runner
     private const int DirectScratchPages = 64;
 
     private static Stream OpenDirectScratch(bool triangles) =>
-        new ScratchPageStream(new BrowserScratchStream(triangles), DirectScratchPageBytes, DirectScratchPages);
+        new ScratchPageStream(new BrowserScratchStream(triangles ? BrowserScratch.Triangles : BrowserScratch.Partitions), DirectScratchPageBytes, DirectScratchPages);
 #endif
 
     private static string Failure(Exception error, string output, string diagnostics) =>
