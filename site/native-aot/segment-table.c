@@ -14,6 +14,7 @@
 extern uint8_t *g_gc_lowest_address, *g_gc_highest_address;
 extern void* segment_table __asm__("_ZN3WKS17seg_mapping_tableE");
 extern size_t step_shift __asm__("_ZN3WKS7gc_heap20min_segment_size_shrE");
+extern size_t small_object_segment __asm__("_ZN3WKS7gc_heap16soh_segment_sizeE");
 
 void* __real__ZN15GCToOSInterface14VirtualReserveEmmjt(size_t size, size_t alignment, uint32_t flags, uint16_t node);
 
@@ -21,7 +22,16 @@ void* __wrap__ZN15GCToOSInterface14VirtualReserveEmmjt(size_t size, size_t align
 {
     // Segments are reserved with an alignment, the collector's own tables without one, after the segment they have to cover.
     uintptr_t step = (uintptr_t)1 << step_shift;
-    if (alignment || emscripten_get_heap_size() <= 0 - step) return __real__ZN15GCToOSInterface14VirtualReserveEmmjt(size, alignment, flags, node);
+    if (alignment || emscripten_get_heap_size() <= 0 - step)
+    {
+        void* memory = __real__ZN15GCToOSInterface14VirtualReserveEmmjt(size, alignment, flags, node);
+        // The collector scans the stack conservatively, so a word left there can hold a large array and its segment in place, and
+        // the memory that is free lies in pieces smaller than a segment for small objects. The collector asks again at its next
+        // collections, always for the same size, until it gives up. After a refusal it asks for half, down to its smallest segment.
+        // A refused large object of the same size counts too, there is no room for a whole segment then either.
+        if (!memory && alignment && size == small_object_segment && size > step) small_object_segment = size / 2;
+        return memory;
+    }
     uint8_t* tables = __real__ZN15GCToOSInterface14VirtualReserveEmmjt(size + TABLE, alignment, flags, node);
     int sizedToZero = segment_table && (uintptr_t)g_gc_lowest_address < step && (uintptr_t)g_gc_highest_address > 0 - step;
     if (tables && sizedToZero) memcpy(tables + size, segment_table, TABLE);
