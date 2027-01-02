@@ -19,7 +19,9 @@ test('segment-table.c keeps the collector tables across growth', async t => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const wasm = join(root, 'segment-table-check.wasm');
   const build = spawnSync(command, [
-    ...prefix, '-target', 'wasm32-freestanding', '-O1', '-Wall', '-Wextra', '-Werror', '-nostdlib', '-Wl,--no-entry',
+    // -ffreestanding keeps the compiler from turning the fill loops into calls to memset, which nothing here defines.
+    ...prefix, '-target', 'wasm32-freestanding', '-ffreestanding', '-O1', '-Wall', '-Wextra', '-Werror', '-nostdlib',
+    '-Wl,--no-entry',
     `-I${join(tests, 'stubs')}`, '-o', wasm, source, ...checks.map(name => `-Wl,--export=${name}`),
   ], { encoding: 'utf8' });
   if (build.error?.code === 'ENOENT') return t.skip(`${command} is not installed; set SEGMENT_TABLE_CC to a wasm32 C compiler`);

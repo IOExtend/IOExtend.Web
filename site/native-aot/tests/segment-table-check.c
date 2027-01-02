@@ -20,13 +20,12 @@ size_t emscripten_get_heap_size(void)
 // The reservation the wrapper forwards to. It hands back stub_result and records what was asked for.
 static void *stub_result;
 static size_t stub_size;
-static size_t stub_alignment;
 void* __real__ZN15GCToOSInterface14VirtualReserveEmmjt(size_t size, size_t alignment, uint32_t flags, uint16_t node)
 {
+    (void)alignment;
     (void)flags;
     (void)node;
     stub_size = size;
-    stub_alignment = alignment;
     return stub_result;
 }
 
@@ -59,7 +58,6 @@ static void reset(size_t heap, uintptr_t lowest, uintptr_t highest)
     segment_table = old_table;
     stub_result = arena;
     stub_size = 0;
-    stub_alignment = 0;
     for (size_t i = 0; i < TABLE; i++) old_table[i] = (uint8_t)(i * 7 + 3);
     for (size_t i = 0; i < sizeof arena; i++) arena[i] = 0xAA;
     for (size_t i = 0; i < sizeof second_arena; i++) second_arena[i] = 0xBB;
