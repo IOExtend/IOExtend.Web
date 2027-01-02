@@ -44,6 +44,9 @@ self.onmessage = async ({ data }) => {
   let propertyScratch;
   const scratchLengths = [0, 0, 0];
   let scratchBytes = 0;
+  function recordStorageError(error) {
+    exhaustedStorage ||= error?.name === 'QuotaExceededError' || /no space available/i.test(error?.message ?? '');
+  }
   const logError = console.error;
   console.error = (...messages) => {
     // Mono emits the reason before throwing an opaque WebAssembly ExitStatus.
@@ -167,13 +170,14 @@ self.onmessage = async ({ data }) => {
       const start = address >>> 0;
       const bytes = localHeapViewU8().subarray(start, start + count);
       if (!handle || bytes.length !== count) throw new Error('view.scratchFailed');
-      if (!writing) return handle.read(bytes, { at: offset });
-      checkingContainer = false;
       let written;
       try {
+        // Reading can flush a dirty archive page or surface a queued write failure.
+        if (!writing) return handle.read(bytes, { at: offset });
+        checkingContainer = false;
         written = handle.write(bytes, { at: offset });
       } catch (error) {
-        exhaustedStorage = error.name === 'QuotaExceededError' || /no space available/i.test(error.message);
+        recordStorageError(error);
         throw error;
       }
       const previous = scratchBytes;
@@ -203,7 +207,12 @@ self.onmessage = async ({ data }) => {
       triangleTransfer: transfer.bind(null, 1),
       propertyTransfer: transfer.bind(null, 2),
       resetPartitionScratch() {
-        scratch[0].truncate(0);
+        try {
+          scratch[0].truncate(0);
+        } catch (error) {
+          recordStorageError(error);
+          throw error;
+        }
         if (revit && largeHeap) scratch[0] = memoryScratchFile(scratch[0], clusterMemoryBytes);
         const partitionBytes = scratchLengths[0];
         scratchLengths[0] = 0;
@@ -214,8 +223,13 @@ self.onmessage = async ({ data }) => {
       reportCluster(count) {
         geometry?.close();
         const cluster = scratch[0].take?.();
-        if (!cluster) scratch[0].commit?.();
-        scratch[0].close();
+        try {
+          if (!cluster) scratch[0].commit?.();
+          scratch[0].close();
+        } catch (error) {
+          recordStorageError(error);
+          throw error;
+        }
         // The reader goes on with the properties, and the page is built from the cluster source meanwhile.
         scratch[0] = propertyScratch;
         propertyScratch = undefined;
@@ -290,7 +304,7 @@ self.onmessage = async ({ data }) => {
   } catch (error) {
     const detail = error?.message;
     const outOfMemory = exhaustedMemory || memoryError.test(detail ?? '');
-    exhaustedStorage ||= error?.name === 'QuotaExceededError' || /no space available/i.test(detail ?? '');
+    recordStorageError(error);
     if (exhaustedStorage)
       result = { localized: { key: 'view.storage' } };
     else if (outOfMemory)

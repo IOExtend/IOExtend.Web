@@ -26,11 +26,12 @@ ArrayBuffer.prototype.resize = undefined;
 await import('./wwwroot/reader.js');
 
 // Reads a model, writes to its scratch storage and fails an allocation. Returns what the page hears of that failure.
-async function failedAllocation({ relaxedGc, storageFull }) {
+async function failedAllocation({ relaxedGc, storageFull, readTriangles = false }) {
   const messages = [];
+  let storageAvailable = !storageFull;
   const handle = {
     write(bytes) {
-      if (storageFull) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      if (!storageAvailable) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
       return bytes.byteLength;
     },
     close() {},
@@ -38,12 +39,21 @@ async function failedAllocation({ relaxedGc, storageFull }) {
   let imports;
   let reported;
   async function OpenPagedModel() {
-    const write = () => imports.scratchTransfer(0, 0, 8, true);
-    if (storageFull) assert.throws(write, { name: 'QuotaExceededError' });
-    else write();
+    if (readTriangles) {
+      // Fill the archive cache with dirty pages, leaving page zero uncached so reading it must flush a page.
+      for (let page = 1; page <= 128; page++)
+        assert.equal(imports.triangleTransfer(page * 64 * 1024, 0, 8, true), 8);
+      assert.throws(() => imports.triangleTransfer(0, 0, 8, false), { name: 'QuotaExceededError' });
+    } else {
+      const write = () => imports.scratchTransfer(0, 0, 8, true);
+      if (storageFull) assert.throws(write, { name: 'QuotaExceededError' });
+      else write();
+    }
     const before = messages.length;
     globalThis.IOEXTEND_OUT_OF_MEMORY();
     reported = messages.slice(before);
+    // Let cleanup flush the remaining dirty pages.
+    storageAvailable = true;
     // The page stops the worker at this point. The stub ends the read instead.
     throw new Error('stopped');
   }
@@ -65,6 +75,12 @@ async function failedAllocation({ relaxedGc, storageFull }) {
 test('a full storage is reported in place of the memory it leads to, without a strict restart', async t => {
   t.mock.method(console, 'debug', () => {});
   assert.deepEqual(await failedAllocation({ relaxedGc: true, storageFull: true }),
+    [{ localized: { key: 'view.storage' } }]);
+});
+
+test('a triangle read that runs out of storage during eviction does not trigger a strict restart', async t => {
+  t.mock.method(console, 'debug', () => {});
+  assert.deepEqual(await failedAllocation({ relaxedGc: true, storageFull: true, readTriangles: true }),
     [{ localized: { key: 'view.storage' } }]);
 });
 
