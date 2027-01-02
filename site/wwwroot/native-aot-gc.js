@@ -5,4 +5,5 @@
 // object threshold leaves room for that: smaller arrays are moved together instead of leaving holes.
 export const readerGc = { DOTNET_GCSegmentSize: '20000000', DOTNET_GCgen0size: '2000000', DOTNET_GCLOHThreshold: '1000000' };
 export const strictReaderGc = { DOTNET_GCSegmentSize: '8000000', DOTNET_GCgen0size: '1800000', DOTNET_GCLOHThreshold: '1000000' };
-export const workerGc = { DOTNET_GCSegmentSize: '4000000', DOTNET_GCgen0size: '800000' };
+// Every geometry worker has a heap of its own. Small segments keep eight of them from reserving memory they do not use.
+export const workerGc = { DOTNET_GCSegmentSize: '2000000', DOTNET_GCgen0size: '800000' };
