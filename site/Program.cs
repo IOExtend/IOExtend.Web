@@ -337,6 +337,16 @@ internal static partial class Program
 
     private static void ReportRvtProgress(RvtReadProgress update)
     {
+#if NATIVE_AOT_READER
+        // The tables have grown past many large arrays by now, and the holes these left are never filled. The next full
+        // collection closes them. On a model near the memory limit that is several hundred megabytes.
+        if (update.Completed == 0 && update.Phase is "build-model" or "finalize-model")
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        // The tables of the record walk are garbage when the first element is built, more than a gigabyte on a large model. Left to
+        // itself the collector may come for them only after the memory has run out.
+        if (update is { Phase: "build-model", Completed: 0, Total: > 0 })
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+#endif
 #if POOLED_BROWSER_GC
         if (update.Completed == 0 && update.Phase is "build-model" or "finalize-model")
         {
