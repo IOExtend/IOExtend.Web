@@ -198,6 +198,8 @@ internal static partial class Program
             ReadProgress = new InlineProgress<RvtReadProgress>(ReportRvtProgress),
 #if RVT_PARTITION_SCRATCH
             ReadSourceSceneGeometry = true,
+            // Without the model lines: a scene with a line in it does not open in pages.
+            IncludeReinforcementMeshes = true,
             MeshProgress = new InlineProgress<(int Completed, int Total)>(update =>
             {
                 // The reader has disposed its partition stream before mesh extraction starts.
