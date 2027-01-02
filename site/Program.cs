@@ -5,9 +5,7 @@ using System.Runtime.InteropServices.JavaScript;
 using System.Runtime.Versioning;
 using IOScene;
 using IOViewer.Exporters;
-#if LOCAL_MESH_PAGES
 using IOViewer.Model;
-#endif
 #if !FAST_RVT_READER
 using NwcIO;
 using NwcIO.Model;
@@ -96,18 +94,34 @@ internal static partial class Program
 
         string extension = Path.GetExtension(name).ToLowerInvariant();
         bool revit = extension is ".rvt" or ".rfa";
+        // A family opens on the standalone page: it switches the types, and the paged viewer does not.
+        bool family = RevitFamily.Is(name);
         using var stream = new BrowserFileStream(length, ReadRange, cacheSectors: revit && useScratch);
-        using var triangleScratch = revit && useScratch ? OpenReaderScratch(triangles: true) : null;
-        var (scene, diagnostics) = extension switch
+#if !FAST_RVT_READER
+        bool retryNonTriangles = false;
+#endif
+#if LOCAL_MESH_PAGES && !FAST_RVT_READER
+        if (usePages && !revit && length >= LargeNavisworksBytes)
+        {
+            if (ReadLargeNavisworks(stream, name)) return [];
+            stream.Position = 0;
+            retryNonTriangles = true;
+            usePages = false;
+        }
+#endif
+        using var triangleScratch = revit && !family && useScratch ? OpenReaderScratch(triangles: true) : null;
+        var (document, diagnostics) = extension switch
         {
             ".rvt" or ".rfa" => ReadRvt(stream, name, triangleScratch),
 #if !FAST_RVT_READER
-            ".nwc" => ReadNwc(stream, name),
+            ".nwc" or ".nwd" => ReadNwc(stream, name, retryNonTriangles),
 #endif
             _ => throw new InvalidDataException("chooseRvtNwc"),
         };
 
-        if (scene.Instances.Count == 0)
+        var scene = document.Scene;
+        // The saved type may show nothing while the page computes the others.
+        if (scene.Instances.Count == 0 && document.FamilyTypes?.Program is null)
             throw new InvalidDataException("view.noGeometry");
 
         ReportDiagnostics(
@@ -116,14 +130,10 @@ internal static partial class Program
         ReportScene(scene.Elements.Count, scene.Instances.Count, scene.Geometries.Count);
 
 #if LOCAL_MESH_PAGES
-        if (usePages && scene.Geometries.All(geometry => geometry.Topology == SceneTopology.Triangles))
+        if (usePages && !family && scene.Geometries.All(geometry => geometry.Topology == SceneTopology.Triangles))
         {
-            var document = new ViewerDocument(scene);
-            long triangles;
-            using (var cluster = new BufferedStream(new BrowserScratchStream(), 64 * 1024))
-                triangles = ClusterSourceWriter.Export(document, cluster, new HtmlViewerOptions { IncludeProperties = false });
-            // The page opens on the cluster source. The same scratch stream now leads to the file of the properties.
-            ReportCluster(triangles);
+            // The page opens on the cluster source. The same scratch stream then leads to the file of the properties.
+            WriteCluster(document);
             using var properties = new BufferedStream(new BrowserScratchStream(), 64 * 1024);
             ClusterSourceWriter.WriteProperties(document, properties);
             return [];
@@ -131,9 +141,19 @@ internal static partial class Program
 #endif
 
         using var html = new MemoryStream();
-        HtmlViewerExporter.Export(scene, html);
+        HtmlViewerExporter.Export(document, html);
         return html.ToArray();
     }
+
+#if LOCAL_MESH_PAGES
+    private static void WriteCluster(ViewerDocument document)
+    {
+        long triangles;
+        using (var cluster = new BufferedStream(new BrowserScratchStream(), 64 * 1024))
+            triangles = ClusterSourceWriter.Export(document, cluster, new HtmlViewerOptions { IncludeProperties = false });
+        ReportCluster(triangles);
+    }
+#endif
 
 #if BROWSER_THREADS
     [JSImport("reportHtml", "viewer")]
@@ -165,9 +185,9 @@ internal static partial class Program
     private const int ReaderScratchPages = 256;
 
     private static Stream OpenReaderScratch(bool triangles) =>
-        new ScratchPageStream(new BrowserScratchStream(triangles), ReaderScratchPageBytes, ReaderScratchPages);
+        new ScratchPageStream(new BrowserScratchStream(triangles ? BrowserScratch.Triangles : BrowserScratch.Partitions), ReaderScratchPageBytes, ReaderScratchPages);
 
-    private static (SceneDocument, IReadOnlyList<SceneDiagnostic>) ReadRvt(Stream stream, string name, Stream? triangleScratch)
+    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadRvt(Stream stream, string name, Stream? triangleScratch)
     {
 #if RVT_PARTITION_SCRATCH
         bool releasePartitions = triangleScratch != null;
@@ -191,6 +211,7 @@ internal static partial class Program
             CreatePartitionScratch = triangleScratch == null ? null : () => OpenReaderScratch(triangles: false),
 #endif
         };
+        if (RevitFamily.Is(name)) RevitFamily.Configure(options);
 #if RVT_PARTITION_SCRATCH
         var result = triangleScratch == null
             ? RvtSceneReader.ReadStream(stream, options)
@@ -198,7 +219,7 @@ internal static partial class Program
 #else
         var result = RvtSceneReader.ReadStream(stream, options);
 #endif
-        return (result.Document, result.Diagnostics);
+        return (RevitFamily.Document(result), result.Diagnostics);
     }
 
     private static void ReportRvtMeshProgress((int Completed, int Total) update)
@@ -208,15 +229,110 @@ internal static partial class Program
         ReportProgress(percent, "view.rvtScene", update.Completed, update.Total);
     }
 
-#if !FAST_RVT_READER
-    private static (SceneDocument, IReadOnlyList<SceneDiagnostic>) ReadNwc(Stream stream, string name)
+#if LOCAL_MESH_PAGES && !FAST_RVT_READER
+    // A larger file may not fit in the browser's memory at once. site.js sends such an NWD here too (isLargeNavisworks in formats.js).
+    private const long LargeNavisworksBytes = 32L * 1024 * 1024;
+    // Only retry a moderately sized input, and bound its inflated streams separately (see ReadNwc).
+    private const long MaxNonTriangleRetryBytes = 64L * 1024 * 1024;
+
+    private static bool ReadLargeNavisworks(Stream stream, string name)
     {
         ReportProgress(8, "view.nwcContainer");
-        var document = NwcDocument.Open(stream, null, Path.GetFileNameWithoutExtension(name),
-            new InlineProgress<NwcProgress>(ReportNwcProgress), default);
-        var result = NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = name });
-        return (result.Document, result.Diagnostics);
+        using var geometry = OpenReaderScratch(triangles: true);
+        NwcSceneResult result;
+        SceneDocument? lastPart = null;
+        using (var properties = new BufferedStream(new BrowserScratchStream(BrowserScratch.Properties), 64 * 1024))
+        {
+            // The total also counts the geometry that has already gone to the scratch, so it says nothing about the memory in use.
+            // The 4 GiB WebAssembly heap is the bound, and running out of it is reported as view.memory.
+            var options = new NwcSceneOptions { ModelKey = name, PreserveGeometry = true, MaxTotalDecompressedBytes = long.MaxValue };
+            result = NwcSceneReader.ReadLarge(stream, options, geometry,
+                part =>
+                {
+                    ReportProgress(72, "view.nwcProperties");
+                    ClusterSourceWriter.WriteProperties(new ViewerDocument(part), properties);
+                    lastPart = part;
+                },
+                new InlineProgress<NwcProgress>(ReportNwcProgress));
+            // The paged tree is flat. Keep the streamed owner links alongside the property rows, not in memory.
+            // A whole-document callback already sends the ordinary scene, whose ParentId is a general tree link.
+            bool streamed = !ReferenceEquals(lastPart, result.Document);
+            if (streamed)
+            {
+                using var writer = new BinaryWriter(properties, System.Text.Encoding.UTF8, leaveOpen: true);
+                foreach (var element in result.Document.Elements)
+                {
+                    if (element.ParentId is not long owner) continue;
+                    writer.Write(element.Id);
+                    writer.Write(0); // A zero JSON length introduces an owner ID instead.
+                    writer.Write(owner);
+                }
+            }
+            // Rows the pages cannot draw (no geometry, or only lines and points) can double their list, which has a size
+            // limit. This applies to the whole-document callback too, which is used when the cache has no tree.
+            var meshes = result.Document.Geometries.Where(g => g.Topology == SceneTopology.Triangles).Select(g => g.Id).ToHashSet();
+            var drawn = result.Document.Instances.Where(i => meshes.Contains(i.GeometryId)).Select(i => i.ElementId).ToHashSet();
+            result.Document.Elements.RemoveAll(element => !drawn.Contains(element.Id));
+            if (streamed)
+            {
+                // The owner links above lead to the owners now.
+                foreach (var element in result.Document.Elements) element.ParentId = null;
+            }
+            else
+            {
+                // Keep the general tree, but do not point at a row that was removed.
+                var kept = result.Document.Elements.Select(element => element.Id).ToHashSet();
+                foreach (var element in result.Document.Elements)
+                    if (element.ParentId is long parent && !kept.Contains(parent)) element.ParentId = null;
+            }
+        }
+
+        var scene = result.Document;
+        if (scene.Instances.Count == 0) throw new InvalidDataException("view.noGeometry");
+        if (!scene.Geometries.Any(g => g.Topology == SceneTopology.Triangles))
+        {
+            if (stream.Length > MaxNonTriangleRetryBytes) throw new InvalidDataException("view.pagedNonTriangles");
+            return false;
+        }
+        // The pages hold triangles only, so lines and points are reported as missing.
+        int undrawn = scene.Geometries.Any(g => g.Topology != SceneTopology.Triangles) ? 1 : 0;
+        if (result.MetresPerUnit is null) ReportUnknownLengthUnit();
+        ReportDiagnostics(result.Diagnostics.Count(d => d.Severity == SceneSeverity.Warning) + undrawn,
+            result.Diagnostics.Count(d => d.Severity == SceneSeverity.Error));
+        ReportScene(scene.Elements.Count, scene.Instances.Count, scene.Geometries.Count);
+        WriteCluster(new ViewerDocument(scene));
+        return true;
     }
+#endif
+
+#if !FAST_RVT_READER
+    private static (ViewerDocument, IReadOnlyList<SceneDiagnostic>) ReadNwc(Stream stream, string name, bool retryNonTriangles)
+    {
+        ReportProgress(8, "view.nwcContainer");
+        NwcDocument document;
+        try
+        {
+            var options = new NwcReaderOptions { KeepStreamCatalog = false };
+            if (retryNonTriangles) options.MaxTotalDecompressedBytes = 128L * 1024 * 1024;
+            document = NwcDocument.Open(stream, options, Path.GetFileNameWithoutExtension(name),
+                new InlineProgress<NwcProgress>(ReportNwcProgress), default);
+        }
+        catch (InvalidDataException error) when (retryNonTriangles)
+        {
+            // The streamed read already found geometry, but it cannot be paged and the ordinary read failed.
+            throw new InvalidDataException("view.pagedNonTriangles", error);
+        }
+        var result = NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = name, PreserveGeometry = true });
+        if (result.MetresPerUnit is null) ReportUnknownLengthUnit();
+        return (new ViewerDocument(result.Document), [.. document.Diagnostics.Select(ToSceneDiagnostic), .. result.Diagnostics]);
+    }
+
+    private static SceneDiagnostic ToSceneDiagnostic(NwcDiagnostic diagnostic) => new(
+        diagnostic.Severity == NwcDiagnosticSeverity.Error ? SceneSeverity.Error : SceneSeverity.Warning,
+        diagnostic.Code, diagnostic.Message);
+
+    [JSImport("reportUnknownLengthUnit", "viewer")]
+    private static partial void ReportUnknownLengthUnit();
 #endif
 
     private static void ReportRvtProgress(RvtReadProgress update)

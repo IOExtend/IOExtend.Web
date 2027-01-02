@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishTrimmed>false</PublishTrimmed>
+    <WasmBuildNative>false</WasmBuildNative>
+    <IOExtendAot Condition="'$(IOExtendAot)' == '' and '$(Configuration)' == 'Release'">true</IOExtendAot>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(NwcIOSource)' == ''">
+    <NwcIOSource>../../NwcIO</NwcIOSource>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(IOExtendAot)' == 'true'">
+    <WasmBuildNative>true</WasmBuildNative>
+    <RunAOTCompilation>true</RunAOTCompilation>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <!-- IOViewer reads its early JSON scenes through reflection. -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <EmccMaximumHeapSize>4294901760</EmccMaximumHeapSize>
+    <EmccExtraLDFlags>$(EmccExtraLDFlags) -sMALLOC=dlmalloc</EmccExtraLDFlags>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="DwgIO.Scene.Adapter" Version="0.8.0" Condition="'$(DwgIOSource)' == ''" />
+    <ProjectReference Include="$(DwgIOSource)/src/DwgIO.Scene.Adapter/DwgIO.Scene.Adapter.csproj" Condition="'$(DwgIOSource)' != ''" />
+    <PackageReference Include="IfcIO.Scene" Version="0.14.0" Condition="'$(IfcIOSource)' == ''" />
+    <ProjectReference Include="$(IfcIOSource)/src/IfcIO.Scene/IfcIO.Scene.csproj" Condition="'$(IfcIOSource)' != ''" />
+    <ProjectReference Include="$(NwcIOSource)/src/NwcIO.Scene/NwcIO.Scene.csproj" />
+    <PackageReference Include="PclIO.Scene" Version="0.1.5" Condition="'$(PclIOSource)' == ''" />
+    <ProjectReference Include="$(PclIOSource)/src/PclIO.Scene/PclIO.Scene.csproj" Condition="'$(PclIOSource)' != ''" />
+    <PackageReference Include="PlaIO.Scene" Version="0.2.0" />
+    <PackageReference Include="TdbIO.Scene" Version="0.6.0" />
+    <PackageReference Include="IOViewer" Version="0.4.6" Condition="'$(IOViewerSource)' == ''" />
+    <ProjectReference Include="$(IOViewerSource)/src/IOViewer/IOViewer.csproj" Condition="'$(IOViewerSource)' != ''" />
+    <PackageReference Include="IOScene.Formats" Version="0.1.0-preview.3" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IOExtendAot)' == 'true'">
+    <TrimmerRootAssembly Include="IOViewer" />
+  </ItemGroup>
+</Project>

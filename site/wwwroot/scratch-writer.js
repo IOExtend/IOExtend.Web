@@ -98,7 +98,13 @@ export async function writeBehind(fileHandle, slotCount) {
         return destination.byteLength;
       }
       check();
-      const count = file.read(destination, { at });
+      // A handle may return less than asked for, so the file is read until it gives no more.
+      let count = 0;
+      while (count < destination.byteLength) {
+        const got = file.read(destination.subarray(count), { at: at + count });
+        if (!(got > 0)) break;
+        count += got;
+      }
       // Zeros up to a write further on that the file does not have yet.
       const held = Math.max(count, Math.min(size - at, destination.byteLength));
       destination.fill(0, count, held);

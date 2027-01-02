@@ -89,8 +89,8 @@ async function drop(target, files) {
     });
 
     assert(await progress.isHidden(), 'Progress is hidden before opening a file');
-    await drop(page, [{ name: 'unsupported.ifc', bytes: 'AQ==' }]);
-    await status.getByText('Выберите файл RVT, RFA или NWC.').waitFor();
+    await drop(page, [{ name: 'unsupported.txt', bytes: 'AQ==' }]);
+    await status.getByText('Выберите файл поддерживаемого формата.').waitFor();
     await drop(page, [{ name: 'empty.rvt', bytes: '' }]);
     await status.getByText('Размер файла', { exact: false }).waitFor();
     await drop(page, [{ name: 'invalid.rvt', bytes: 'AQID' }]);
@@ -174,7 +174,21 @@ async function drop(target, files) {
             assert(updates.some(update => update.status.includes(stage)), `RVT reports the opening stage "${stage}"`);
         }
       }
-      if (revit && process.env.IOEXTEND_REQUIRE_PAGED === '1') {
+      if (name.toLowerCase().endsWith('.rfa')) {
+        const family = JSON.parse(await viewer.locator('#ioviewer-meta').textContent()).familyTypes;
+        assert(family, 'The page of a family carries its types');
+        if (family.types.length > 1) {
+          const types = viewer.locator('select.ioviewer-family-type');
+          assert.equal(await types.locator('option').count(), family.types.length, 'The panel lists every type');
+          const other = family.types.findIndex((type, index) => index !== family.saved && !type.refusal);
+          if (other >= 0) {
+            await types.selectOption(String(other));
+            await viewer.locator('.ioviewer-family-state:not([aria-busy]) p').waitFor();
+            assert.equal(await viewer.locator('.ioviewer-family-state strong').count(), 0, 'The page computes another type');
+          }
+        }
+      }
+      if (name.endsWith('.rvt') && process.env.IOEXTEND_REQUIRE_PAGED === '1') {
         assert(paged?.pages > 0 && paged.triangles > 0, 'The Revit file shows local pages');
         assert.equal(paged.elements, sceneMetrics.elements, 'The page manifest includes every scene element');
         assert(paged.entry, 'The loaded element has a visible property value');
@@ -234,8 +248,8 @@ async function drop(target, files) {
     await page.locator('#model-name').getByText(basename(rvtPath), { exact: true }).waitFor();
     assert(await loadedViewer.evaluate(node => node === document.getElementById('viewer')));
     const loadedFrame = await loadedViewer.contentFrame();
-    await drop(loadedFrame, [{ name: 'unsupported.ifc', bytes: 'AQ==' }]);
-    await status.getByText('Выберите файл RVT, RFA или NWC.').waitFor();
+    await drop(loadedFrame, [{ name: 'unsupported.txt', bytes: 'AQ==' }]);
+    await status.getByText('Выберите файл поддерживаемого формата.').waitFor();
     const bytes = (await readFile(nwcPath)).toString('base64');
     await drop(loadedFrame, [{ name: 'replacement.nwc', bytes }]);
     await page.locator('#model-name').getByText('replacement.nwc').waitFor({ timeout: 60000 });
@@ -480,8 +494,8 @@ async function drop(target, files) {
 
     for (const [width, height] of [[320, 256], [1366, 480]]) {
       await page.setViewportSize({ width, height });
-      await drop(portraitFrame, [{ name: 'unsupported.ifc', bytes: 'AQ==' }]);
-      await status.getByText('Выберите файл RVT, RFA или NWC.').waitFor();
+      await drop(portraitFrame, [{ name: 'unsupported.txt', bytes: 'AQ==' }]);
+      await status.getByText('Выберите файл поддерживаемого формата.').waitFor();
       await assertStatusCard(`A status message at ${width}x${height}`);
     }
 

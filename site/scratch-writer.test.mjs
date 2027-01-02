@@ -54,6 +54,16 @@ async function open(options, slots = 4) {
     const plain = fileHandle.createSyncAccessHandle;
     fileHandle.createSyncAccessHandle = async mode => { if (mode) throw new TypeError('mode'); return plain(); };
   }
+  if (options?.maxRead) {
+    // A handle may return less than asked for in one read.
+    const plain = fileHandle.createSyncAccessHandle;
+    fileHandle.createSyncAccessHandle = async mode => {
+      const handle = await plain(mode);
+      const read = handle.read.bind(handle);
+      handle.read = (target, position) => read(target.subarray(0, Math.min(target.byteLength, options.maxRead)), position);
+      return handle;
+    };
+  }
   const state = new Int32Array(shared.state);
   return { file: await writeBehind(fileHandle, slots), bytes: new Uint8Array(shared.bytes), handles: () => Atomics.load(state, 1) };
 }
@@ -122,6 +132,18 @@ test('a read before a waiting write further on gives zeros, as in a file', async
   assert.deepEqual(read, new Uint8Array(100));
   assert.equal(file.read(read, { at: 1024 * KiB - 50 }), 100);
   assert.deepEqual([read[49], read[50]], [0, 7]);
+  file.close();
+});
+
+test('a read through a handle that gives less per read gives all of the range', async () => {
+  const { file } = await open({ maxRead: 64 * KiB });
+  const data = new Uint8Array(1024 * KiB);
+  for (let index = 0; index < data.length; index++) data[index] = index % 251 + 1;
+  assert.equal(file.write(data, { at: 0 }), data.length);
+  file.flush();
+  const read = new Uint8Array(data.length);
+  assert.equal(file.read(read, { at: 0 }), data.length);
+  assert.deepEqual(read, data);
   file.close();
 });
 

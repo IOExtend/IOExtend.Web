@@ -32,13 +32,13 @@
     <DefineConstants>$(DefineConstants);RVT_PARTITION_SCRATCH;LOCAL_MESH_PAGES;NATIVE_AOT_READER</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../Program.cs;../BrowserFileStream.cs;../BrowserScratchStream.cs;../ScratchPageStream.cs;../operations/SourceGeometry.cs" />
+    <Compile Include="../Program.cs;../RevitFamily.cs;../BrowserFileStream.cs;../BrowserScratchStream.cs;../ScratchPageStream.cs;../operations/SourceGeometry.cs" />
     <Compile Include="../parallel/*.cs" />
     <PackageReference Include="Microsoft.DotNet.ILCompiler.LLVM" Version="$(NativeAotLlvmVersion)" />
     <PackageReference Include="runtime.$(NETCoreSdkPortableRuntimeIdentifier).Microsoft.DotNet.ILCompiler.LLVM" Version="$(NativeAotLlvmVersion)" />
     <!-- Without this System.IO.Compression throws at run time, and the readers take that for damaged data. -->
     <DirectPInvoke Include="libSystem.IO.Compression.Native" />
-    <PackageReference Include="NwcIO.Scene" Version="0.17.0" />
+    <ProjectReference Include="$(NwcIOSource)/src/NwcIO.Scene/NwcIO.Scene.csproj" />
     <ProjectReference Include="$(IOViewerSource)/src/IOViewer/IOViewer.csproj" />
     <ProjectReference Include="$(RvtIOProgressSource)/src/RvtIO.Scene/RvtIO.Scene.csproj" />
   </ItemGroup>

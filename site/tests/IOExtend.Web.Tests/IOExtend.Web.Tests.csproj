@@ -4,13 +4,19 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <!-- The export build of the operations project, without the downgrade. -->
+    <DefineConstants>$(DefineConstants);MODEL_EXPORT</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <!-- The site project targets the browser; its platform-neutral classes are compiled here on their own. -->
     <Compile Include="../../BrowserFileStream.cs" Link="BrowserFileStream.cs" />
     <Compile Include="../../ScratchPageStream.cs" Link="ScratchPageStream.cs" />
+    <Compile Include="../../operations/SceneFiles.cs" Link="SceneFiles.cs" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="IOScene.Formats" Version="0.1.0-preview.1" />
+    <PackageReference Include="IOViewer" Version="0.4.5" Condition="'$(IOViewerSource)' == ''" />
+    <ProjectReference Include="$(IOViewerSource)/src/IOViewer/IOViewer.csproj" Condition="'$(IOViewerSource)' != ''" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />

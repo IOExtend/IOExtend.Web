@@ -8,7 +8,7 @@ import { createReadAhead } from './read-ahead.js';
 import { writeBehind } from './scratch-writer.js';
 import { bufferScratchFile, cacheSceneScratch, memoryScratchFile } from './reader-scratch.js';
 import { indexProperties } from './element-properties.js';
-import { viewerTheme } from './viewer-theme.js';
+import { viewerPage } from './viewer-page.js';
 
 const { pooledGc, rvtGcParams, threaded } = profile;
 const parallel = profile.decoders;
@@ -24,48 +24,9 @@ const scratchCacheBytes = 512 * 1024 * 1024;
 const clusterMemoryBytes = 1536 * 1024 * 1024;
 const readAheadFileBytes = 64 * 1024 * 1024;
 const localizedErrors = new Set([
-  'emptyFile', 'chooseRvtNwc', 'view.noGeometry', 'view.pageFailed',
+  'emptyFile', 'chooseRvtNwc', 'view.noGeometry', 'view.pagedNonTriangles', 'view.pageFailed',
   'view.profileMissing', 'view.scratchFailed', 'view.rangeRead', 'view.outOfRange',
 ]);
-
-const dropScript = `<script>
-  function reportFirstFrame() {
-    const error = document.getElementById('ioviewer-message');
-    if (error && !error.hidden) {
-      parent.postMessage({ type: 'ioviewer-page-error', error: error.textContent }, '*');
-    } else if (window.__ioviewer?.ready) {
-      window.__ioviewer.ready.then(() => parent.postMessage({ type: 'ioviewer-page-ready' }, '*'));
-    } else {
-      requestAnimationFrame(reportFirstFrame);
-    }
-  }
-  requestAnimationFrame(reportFirstFrame);
-
-  window.addEventListener('dragover', event => {
-    if (!event.dataTransfer.types.includes('Files')) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'copy';
-  });
-
-  window.addEventListener('drop', event => {
-    if (!event.dataTransfer.types.includes('Files')) return;
-    event.preventDefault();
-    parent.postMessage({ type: 'ioviewer-drop', files: Array.from(event.dataTransfer.files) }, '*');
-  });
-</script>`;
-
-function viewerPage(bytes) {
-  // The upstream standalone template ends with the closing body and HTML tags.
-  const tailOffset = Math.max(0, bytes.length - 256);
-  const tail = new TextDecoder().decode(bytes.subarray(tailOffset));
-  const closeBody = tail.lastIndexOf('</body>');
-  if (closeBody === -1) throw new Error('view.pageFailed');
-
-  const offset = bytes.length - new TextEncoder().encode(tail.slice(closeBody)).length;
-  return new Blob([bytes.subarray(0, offset), `<style>${viewerTheme}</style>`, dropScript, bytes.subarray(offset)], {
-    type: 'text/html;charset=utf-8'
-  });
-}
 
 self.onmessage = async ({ data }) => {
   if (data.parameterWorker && parallel) return parallel.startDecoder(dotnet, data);
@@ -81,7 +42,7 @@ self.onmessage = async ({ data }) => {
   let loadingRuntime = false;
   const scratch = [];
   let propertyScratch;
-  const scratchLengths = [0, 0];
+  const scratchLengths = [0, 0, 0];
   let scratchBytes = 0;
   const logError = console.error;
   console.error = (...messages) => {
@@ -122,6 +83,7 @@ self.onmessage = async ({ data }) => {
     }
     let warnings = 0;
     let errors = 0;
+    let unknownLengthUnit = false;
     let triangles = 0;
     let html;
     let failure;
@@ -191,7 +153,7 @@ self.onmessage = async ({ data }) => {
     if (pooledGc && typeof setSgenPool !== 'function')
       throw new Error('view.profileMissing');
     function transfer(index, offset, address, count, writing) {
-      const handle = scratch[index];
+      const handle = index === 2 ? propertyScratch : scratch[index];
       const start = address >>> 0;
       const bytes = localHeapViewU8().subarray(start, start + count);
       if (!handle || bytes.length !== count) throw new Error('view.scratchFailed');
@@ -206,7 +168,7 @@ self.onmessage = async ({ data }) => {
       }
       const previous = scratchBytes;
       scratchLengths[index] = Math.max(scratchLengths[index], offset + written);
-      scratchBytes = scratchLengths[0] + scratchLengths[1];
+      scratchBytes = scratchLengths[0] + scratchLengths[1] + scratchLengths[2];
       const interval = 256 * 1024 * 1024;
       if (Math.floor(previous / interval) < Math.floor(scratchBytes / interval))
         console.debug('IOExtend scratch', JSON.stringify({ scratchBytes, wasmBytes: localHeapViewU8().byteLength }));
@@ -229,6 +191,7 @@ self.onmessage = async ({ data }) => {
       },
       scratchTransfer: transfer.bind(null, 0),
       triangleTransfer: transfer.bind(null, 1),
+      propertyTransfer: transfer.bind(null, 2),
       resetPartitionScratch() {
         scratch[0].truncate(0);
         if (revit && largeHeap) scratch[0] = memoryScratchFile(scratch[0], clusterMemoryBytes);
@@ -246,9 +209,11 @@ self.onmessage = async ({ data }) => {
         // The reader goes on with the properties, and the page is built from the cluster source meanwhile.
         scratch[0] = propertyScratch;
         propertyScratch = undefined;
-        scratchLengths[0] = 0;
+        // A large Navisworks model has its properties written by now.
+        scratchLengths[0] = scratchLengths[2];
+        scratchLengths[2] = 0;
         triangles = count;
-        self.postMessage({ warnings, errors, triangles, cluster }, cluster?.blocks ?? []);
+        self.postMessage({ warnings, errors, unknownLengthUnit, triangles, cluster }, cluster?.blocks ?? []);
       },
       reportHtml(bytes) { html = viewerPage(bytes); },
       reportFailure(detail, parallelFailure) {
@@ -284,6 +249,7 @@ self.onmessage = async ({ data }) => {
         }
         self.postMessage({ progress: { percent, key, completed, total } });
       },
+      reportUnknownLengthUnit() { unknownLengthUnit = true; },
       reportDiagnostics(warningCount, errorCount) {
         warnings = warningCount;
         errors = errorCount;
@@ -310,7 +276,7 @@ self.onmessage = async ({ data }) => {
     if (bytes?.length) html = viewerPage(bytes);
     if (!(triangles > 0) && !html) throw new Error('view.pageFailed');
     if (triangles > 0) scratch[0].commit?.();
-    result = triangles > 0 ? { properties: indexProperties(scratch[0], scratchLengths[0]) } : { warnings, errors, html };
+    result = triangles > 0 ? { properties: indexProperties(scratch[0], scratchLengths[0]) } : { warnings, errors, unknownLengthUnit, html };
   } catch (error) {
     const detail = error?.message;
     const outOfMemory = exhaustedMemory || memoryError.test(detail ?? '');

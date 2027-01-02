@@ -1,5 +1,6 @@
 import { formatNumber, lang, localize, message, setupLanguage, t } from './i18n.js';
-import { extensionOf, isRevit } from './formats.js';
+import { distinctDroppedPaths, droppedFiles } from './dropped-files.js';
+import { canView, extensionOf, findModels, isLargeNavisworks, isRevit, needsFolder, usesMainReader, viewerFormats } from './formats.js';
 import { isModelSelectionLocked, selectModelFile, sourceGeometryWorkers } from './operations.js';
 import * as readerProfile from './reader-profile.js';
 import { cleanAbandonedScratch, createScratch, disposeScratch } from './scratch-directory.js';
@@ -10,11 +11,19 @@ const app = document.querySelector('#app');
 const workspace = document.querySelector('#workspace');
 const dropArea = document.querySelector('#drop-area');
 const input = document.querySelector('#file-input');
+const folderInput = document.querySelector('#folder-input');
 const openButton = document.querySelector('#open-file');
+const folderButton = document.querySelector('#open-folder');
 const replaceButton = document.querySelector('#replace-file');
+const replaceFolderButton = document.querySelector('#replace-folder');
 const cancelButton = document.querySelector('#cancel');
 const dismissButton = document.querySelector('#dismiss-status');
 const status = document.querySelector('#status');
+const statusFolder = document.querySelector('#status-folder');
+const statusModels = document.querySelector('#status-models');
+const statusModel = document.querySelector('#status-model');
+const openModelButton = statusModels.querySelector('button[type="submit"]');
+const showTileFiles = document.querySelector('#show-tile-files');
 const openingProgress = document.querySelector('#open-progress');
 const openingMeter = document.querySelector('#open-meter');
 const percentLabel = document.querySelector('#open-percent');
@@ -29,10 +38,6 @@ const fastReaderSupported = fastReader && navigator.deviceMemory >= 8 && navigat
 const useViewerIsolation = threaded || fastReaderSupported || readerProfile.recordWorkers === true ||
   sourceGeometryWorkers > 0 && readerProfile.parallelSourceGeometry === true;
 
-function canPreview(file) {
-  return isRevit(file.name) || extensionOf(file.name) === '.nwc';
-}
-
 function canUseFastReader(file) {
   return fastReaderSupported && /\.rvt$/i.test(file.name) && file.size <= fastReaderMaxBytes &&
     crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined';
@@ -40,11 +45,14 @@ function canUseFastReader(file) {
 
 let opening;
 let pendingFile;
+let offered;
+let wantedModel;
 let displayedScratch;
 let displayedFiles;
 let elapsedTimer;
 let modelUrl;
 let dragDepth = 0;
+let droppedFolder;
 let statusText;
 let readerPath = './reader.js';
 let stopIsolationReload;
@@ -63,6 +71,7 @@ function showStatus(text, error = false) {
   statusText = typeof text === 'function' ? text : () => localize(text);
   status.textContent = statusText();
   status.toggleAttribute('data-error', error);
+  statusFolder.hidden = statusModels.hidden = true;
   // On a short window the message sits below the fold, once the opening layout is gone.
   if (error) requestAnimationFrame(() => status.parentElement.parentElement.scrollIntoView({ block: 'nearest' }));
 }
@@ -94,7 +103,9 @@ function finish(open) {
 }
 
 function updateOpenButtons() {
-  openButton.disabled = replaceButton.disabled = Boolean(opening) || isModelSelectionLocked();
+  const locked = Boolean(opening) || isModelSelectionLocked();
+  for (const button of [openButton, folderButton, replaceButton, replaceFolderButton, statusFolder, openModelButton, showTileFiles])
+    button.disabled = locked;
 }
 
 function showProgress(open, { percent, key, completed, total, level, label }) {
@@ -157,6 +168,7 @@ function runWorker(open, path, data, startupTimeout, idleTimeout) {
       if (result?.error || result?.localized)
         settle(reject, Object.assign(new Error(result.error), {
           localized: result.localized, retryable: result.retryable, restartStrict: result.restartStrict,
+          missingFiles: result.missingFiles,
         }));
       else if (result?.html || result?.files) settle(resolve, result);
       else if (result?.triangles) {
@@ -176,13 +188,16 @@ function runWorker(open, path, data, startupTimeout, idleTimeout) {
 let strictReader = false;
 function followProperties({ scratch, started }, worker) {
   scratch.reader = worker;
+  let stop;
   scratch.properties = new Promise((resolve, reject) => {
     function finish(callback, value) {
       worker.terminate();
       scratch.reader = undefined;
+      scratch.stopProperties = undefined;
       scratch.directory.removeEntry('triangles').catch(error => console.debug('IOExtend scratch', error.message));
       callback(value);
     }
+    stop = () => finish(reject, new Error('The properties were stopped.'));
     worker.onerror = worker.onmessageerror = event => {
       event.preventDefault();
       finish(reject, new Error('The reader stopped before the properties were complete.'));
@@ -199,18 +214,21 @@ function followProperties({ scratch, started }, worker) {
       } catch (error) { finish(reject, error); }
     };
   });
+  scratch.stopProperties = stop;
   scratch.properties.catch(() => {});
 }
 
 async function prepareScratch(open) {
-  if (!isRevit(open.file.name)) return;
+  if (!isRevit(open.file.name) && !isLargeNavisworks(open.file)) return;
   open.scratch = await createScratch('ioviewer-open', open.controller.signal);
   return open.scratch?.directory;
 }
 
 function setViewerSource(frame, source) {
   const url = new URL(source);
-  url.hash = new URLSearchParams({ ioextendLang: lang });
+  const settings = new URLSearchParams({ ioextendLang: lang });
+  if (frame.dataset.unknownLengthUnit === '1') settings.set('ioextendUnknownLengthUnit', '1');
+  url.hash = settings;
   frame.dataset.locale = lang;
   frame.src = url;
 }
@@ -233,6 +251,8 @@ function stageFrame(open, files, deadline) {
   frame.hidden = false;
   frame.inert = true;
   frame.classList.add('viewer-loading');
+  if (open.unknownLengthUnit) frame.dataset.unknownLengthUnit = '1';
+  else delete frame.dataset.unknownLengthUnit;
   setViewerSource(frame, open.url ?? pagedViewerUrl);
   open.frame = frame;
   return new Promise((resolve, reject) => {
@@ -264,13 +284,15 @@ function stageFrame(open, files, deadline) {
     const timer = deadline && setTimeout(() => failed('Viewer iframe did not report readiness.'), deadline);
     window.addEventListener('message', receive);
     viewer.after(frame);
+    frame.getBoundingClientRect(); // lay the frame out now: a small page can start before it has a size
   });
 }
 
 function selectViewerFile(file) {
   if (!(file instanceof File) || opening || isModelSelectionLocked()) return;
-  if (!canPreview(file)) {
-    showStatus(message('chooseRvtNwc'), true);
+  droppedFolder = undefined;
+  if (!canView(file.name)) {
+    showStatus(message('badFormat'), true);
     return;
   }
 
@@ -278,28 +300,68 @@ function selectViewerFile(file) {
     showStatus(message('emptyFile'), true);
     return;
   }
-  selectModelFile(file);
+  if (needsFolder(file.name)) askForFolder(file.name);
+  else selectModelFile(file);
 }
 
-async function openFile(file) {
-  const started = performance.now();
-  if (!canPreview(file)) {
-    viewer.hidden = modelBar.hidden = true;
-    dropArea.hidden = false;
-    viewer.removeAttribute('src');
-    if (modelUrl) URL.revokeObjectURL(modelUrl);
-    disposeScratch(displayedScratch);
-    modelUrl = displayedScratch = displayedFiles = undefined;
-    showStatus(() => `${file.name} · ${t('chooseRvtNwc')}`);
-    return;
+function askForFolder(name) {
+  showStatus(message('folderNeeded', { name }));
+  offerFolder(name);
+  statusFolder.focus();
+}
+
+function offerFolder(name) {
+  wantedModel = name;
+  statusFolder.hidden = false;
+}
+
+function selectModel({ file, path, faroFolder, loose }, files) {
+  selectModelFile(file, !faroFolder && usesMainReader(file) ? undefined : { path, files, faroFolder, loose });
+}
+
+function showModelChoices(selected = 0) {
+  const choices = document.createDocumentFragment();
+  offered.models.forEach(({ path }, index) => choices.append(new Option(path, index)));
+  statusModel.replaceChildren(choices);
+  statusModel.selectedIndex = selected;
+  showTileFiles.hidden = !offered.withTiles;
+  statusModels.hidden = false;
+  statusModel.focus();
+}
+
+// Opens the model of a folder, or lets the user pick one of several.
+function selectViewerFiles(files, wanted) {
+  if (opening || isModelSelectionLocked()) return;
+  droppedFolder = undefined;
+  const models = findModels(files, { wanted });
+  // Tile payloads can swamp the default list, but the same extensions are also used by stand-alone models.
+  const expanded = !wanted && models.some(({ file }) => file.name.toLowerCase() === 'tileset.json')
+    ? findModels(files, { includeTiles: true }) : models;
+  const withTiles = expanded.length > models.length ? expanded : undefined;
+  if (!models.length) {
+    showStatus(wanted ? message('folderWithout', { name: wanted }) : message('folderEmpty'), true);
+    if (wanted) offerFolder(wanted);
+  } else if (models.length === 1 && !withTiles) selectModel(models[0], files);
+  else {
+    offered = { models, files, withTiles };
+    showStatus(message('chooseModel'));
+    showModelChoices();
   }
-  if (threaded && (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined')) {
+}
+
+async function openFile({ file, source }) {
+  const started = performance.now();
+  const mainReader = !source?.faroFolder && usesMainReader(file);
+  if (mainReader && threaded && (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined')) {
     if (!fallbackReader) {
       showStatus(message('workerFailed'), true);
       return;
     }
     readerPath = fallbackReader;
   }
+  // Files dropped or chosen one by one can still miss the ones beside them.
+  const wholeFolder = source && !source.loose && source.path.includes('/');
+  const canRetryWithFolder = !wholeFolder || extensionOf(file.name) === '.nwl';
   const open = { file, started, controller: new AbortController() };
   opening = open;
   showStatus(message('loadKernel'));
@@ -309,6 +371,15 @@ async function openFile(file) {
 
   try {
     let scratchDirectory, result, frame;
+    // The reader of the shown model may still write its properties, and two readers need twice the memory.
+    // Its properties job is stopped before either reader starts and the shown geometry stays. The job settles at once.
+    const { signal } = open.controller;
+    displayedScratch?.stopProperties?.();
+    await Promise.race([
+      displayedScratch?.properties?.catch(() => {}),
+      new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })),
+    ]);
+    signal.throwIfAborted();
     if (canUseFastReader(file)) {
       try {
         const fastResult = await runWorker(open, fastReader, { file }, readerStartupTimeout, fastOpenIdleTimeout);
@@ -326,14 +397,10 @@ async function openFile(file) {
         showProgress(open, { percent: 0, key: 'loadKernel' });
       }
     }
+    if (!mainReader)
+      result = await runWorker(open, './scene-reader.js', source ?? { path: file.name, files: [{ file, path: file.name }] },
+        readerStartupTimeout);
     if (!result) {
-      // The reader of the shown model may still write its properties, and two readers need twice the memory.
-      const { signal } = open.controller;
-      await Promise.race([
-        displayedScratch?.properties?.catch(() => {}),
-        new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })),
-      ]);
-      signal.throwIfAborted();
       scratchDirectory = await prepareScratch(open);
       const readerData = relaxedGc => ({
         file, scratchDirectory, relaxedGc,
@@ -381,6 +448,7 @@ async function openFile(file) {
     } else if (!frame) {
       open.url = URL.createObjectURL(result.html);
     }
+    open.unknownLengthUnit = result.unknownLengthUnit;
     frame ??= await stageFrame(open, pagesFiles);
     open.controller.signal.throwIfAborted();
 
@@ -405,7 +473,13 @@ async function openFile(file) {
     performance.measure('ioextend:first-frame', { start: started });
 
     function showResult() {
-      if (result.errors) showStatus(message('view.readErrors'), true);
+      if (result.missingFiles && canRetryWithFolder) {
+        showStatus(message('view.missingFiles'));
+        offerFolder(file.name);
+      } else if (result.unknownLengthUnit) {
+        const diagnostic = result.errors ? 'view.readErrors' : result.warnings ? 'view.readWarnings' : null;
+        showStatus(() => [t('view.unknownLengthUnit'), diagnostic && t(diagnostic)].filter(Boolean).join(' '), !!result.errors);
+      } else if (result.errors) showStatus(message('view.readErrors'), true);
       else if (result.warnings) showStatus(message('view.readWarnings'));
       else showStatus('');
     }
@@ -420,8 +494,13 @@ async function openFile(file) {
       });
     } else showResult();
   } catch (error) {
-    if (!open.controller.signal.aborted)
+    if (!open.controller.signal.aborted) {
       showStatus(() => t('view.failed', { detail: localize(error.localized ?? error.message) }), true);
+      // Some folder-backed readers return an empty scene without a missing-file diagnostic.
+      if ((error.missingFiles && canRetryWithFolder) ||
+          (!wholeFolder && error.localized?.key === 'view.noGeometry' && needsFolder(file.name)))
+        offerFolder(file.name);
+    }
   } finally {
     open.frame?.remove();
     if (open.url) URL.revokeObjectURL(open.url);
@@ -437,9 +516,35 @@ for (const button of [openButton, replaceButton]) {
   });
 }
 
+input.accept = viewerFormats.join(',');
 input.addEventListener('change', () => {
   selectViewerFile(input.files[0]);
   input.value = '';
+});
+
+for (const button of [folderButton, replaceFolderButton, statusFolder]) {
+  button.addEventListener('click', () => {
+    stopIsolationReload?.();
+    if (button !== statusFolder) wantedModel = undefined;
+    folderInput.click();
+  });
+}
+
+folderInput.addEventListener('change', () => {
+  selectViewerFiles(Array.from(folderInput.files, file => ({ file, path: file.webkitRelativePath })), wantedModel);
+  folderInput.value = '';
+});
+
+statusModels.addEventListener('submit', event => {
+  event.preventDefault();
+  selectModel(offered.models[statusModel.value], offered.files);
+});
+
+showTileFiles.addEventListener('click', () => {
+  const selected = offered.models[statusModel.value]?.path;
+  offered.models = offered.withTiles;
+  offered.withTiles = undefined;
+  showModelChoices(Math.max(0, offered.models.findIndex(({ path }) => path === selected)));
 });
 
 cancelButton.addEventListener('click', () => {
@@ -456,16 +561,22 @@ dismissButton.addEventListener('click', () => {
   (viewer.hidden ? openButton : replaceButton).focus();
 });
 
+const canOpenDrop = () => !workspace.hidden && !opening && !isModelSelectionLocked();
+
 function openDrop(files) {
-  if (workspace.hidden || opening || isModelSelectionLocked()) return;
-  if (files.length > 1) showStatus(message('oneViewerFile'), true);
-  else selectViewerFile(files[0]);
+  if (!canOpenDrop()) return;
+  if (files.length === 1 && !files[0].path.includes('/')) selectViewerFile(files[0].file);
+  else selectViewerFiles(distinctDroppedPaths(files));
 }
 
 window.addEventListener('message', event => {
   if (event.source !== viewer.contentWindow || event.origin !== 'null') return;
-  if (event.data?.type === 'ioviewer-drop' && Array.isArray(event.data.files)) openDrop(event.data.files);
-  else if (event.data?.type === 'ioviewer-page-request' && displayedFiles)
+  // The sandboxed frame cannot read a folder, so the page takes over the files dragged above it.
+  if (event.data?.type === 'ioviewer-drag') workspace.classList.add('dragging');
+  else if (event.data?.type === 'ioviewer-drop' && Array.isArray(event.data.files)) {
+    workspace.classList.remove('dragging');
+    openDrop(event.data.files.map(file => ({ file, path: file.name })));
+  } else if (event.data?.type === 'ioviewer-page-request' && displayedFiles)
     viewer.contentWindow.postMessage({ type: 'ioviewer-pages', files: displayedFiles }, '*');
   else if (event.data?.type === 'ioviewer-properties-request' && displayedScratch?.properties) {
     const send = properties => event.source.postMessage({ type: 'ioviewer-properties', ...properties }, '*');
@@ -484,6 +595,12 @@ window.addEventListener('dragleave', () => {
   if (dragDepth > 0 && --dragDepth === 0) workspace.classList.remove('dragging');
 });
 
+// The pointer moves only without a drag: the files may have left the window before the page took them over.
+window.addEventListener('pointermove', () => {
+  dragDepth = 0;
+  workspace.classList.remove('dragging');
+});
+
 window.addEventListener('dragover', event => {
   if (app.dataset.mode !== 'view' || !event.dataTransfer.types.includes('Files')) return;
   event.preventDefault();
@@ -495,7 +612,18 @@ window.addEventListener('drop', event => {
   event.preventDefault();
   dragDepth = 0;
   workspace.classList.remove('dragging');
-  openDrop(event.dataTransfer.files);
+  if (!canOpenDrop()) return;
+  // Listing a large folder takes time, and a model chosen meanwhile replaces it.
+  const drop = droppedFolder = {};
+  const isCurrent = () => droppedFolder === drop && canOpenDrop();
+  showStatus(message('view.check'));
+  droppedFiles(event.dataTransfer).then(files => {
+    if (!isCurrent()) return;
+    showStatus('');
+    openDrop(files);
+  }, error => {
+    if (isCurrent()) showStatus(() => t('view.failed', { detail: error.message }), true);
+  });
 });
 
 window.addEventListener('pagehide', event => {
@@ -515,18 +643,19 @@ function openPendingFile() {
     syncViewerLanguage();
     return;
   }
-  const file = pendingFile;
+  const selection = pendingFile;
   pendingFile = undefined;
-  openFile(file);
+  openFile(selection);
 }
 
-document.addEventListener('model-file-selected', ({ detail: file }) => {
+document.addEventListener('model-file-selected', ({ detail: selection }) => {
   stopIsolationReload?.();
+  droppedFolder = undefined;
   if (opening) {
     opening.controller.abort();
     finish(opening);
   }
-  pendingFile = file;
+  pendingFile = selection;
   openPendingFile();
 });
 document.addEventListener('view-activated', openPendingFile);

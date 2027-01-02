@@ -27,6 +27,10 @@
           <svg class="icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5h6l2 3h8v3M3 19l3-8h16l-3 8H3Z"/></svg>
           <span data-i18n="replaceModel">Открыть другую модель</span>
         </button>
+        <button id="replace-folder" class="secondary" type="button" title="Выбрать папку" data-i18n="chooseFolder" data-i18n-attr="title">
+          <svg class="icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h6l2 3h10v11H3ZM12 11v5M9.5 13.5h5"/></svg>
+          <span data-i18n="chooseFolder">Выбрать папку</span>
+        </button>
       </div>
       <div class="header-actions">
         <a class="source-link" href="https://github.com/IOExtend" aria-label="GitHub" title="GitHub">
@@ -49,6 +53,12 @@
           <span id="open-percent" aria-hidden="true"></span>
           <span id="open-elapsed"></span>
         </div>
+        <form id="status-models" hidden>
+          <select id="status-model" aria-labelledby="status"></select>
+          <button type="submit" data-i18n="openModel">Открыть</button>
+          <button id="show-tile-files" class="secondary" type="button" data-i18n="showTileFiles" hidden>Показать вложенные наборы 3D Tiles и файлы GLB и PNTS</button>
+        </form>
+        <button id="status-folder" class="secondary" type="button" data-i18n="chooseFolder" aria-describedby="status" hidden>Выбрать папку</button>
       </div>
       <button id="cancel" class="secondary" type="button" data-i18n="cancel" aria-describedby="status" hidden>Отменить</button>
       <button id="dismiss-status" type="button" aria-label="Закрыть сообщение" data-i18n="dismiss" data-i18n-attr="aria-label">
@@ -60,9 +70,18 @@
         <h1 data-i18n="drop">Перетащите модель</h1>
         <ul class="viewer-formats" aria-label="Поддерживаемые форматы" data-i18n="supported" data-i18n-attr="aria-label">
           <li><code>.rvt</code> <code>.rfa</code> Revit</li>
-          <li><code>.nwc</code> Navisworks</li>
+          <li><code>.nwc</code> <code>.nwd</code> <code>.nwf</code> <code>.nwl</code> Navisworks</li>
+          <li><code>.ifc</code> <code>.ifczip</code> IFC</li>
+          <li><code>.dwg</code> AutoCAD</li>
+          <li><code>.db1</code> Tekla Structures</li>
+          <li><code>.pln</code> <code>.pla</code> Archicad</li>
+          <li><code>.rcp</code> <code>.e57</code> <code>.las</code> <code>.laz</code> <span data-i18n="pointClouds">Облака точек</span></li>
+          <li><code>.glb</code> <code>.obj</code> <code>.json</code> <span data-i18n="scenes">3D-сцены</span></li>
         </ul>
-        <button id="open-file" type="button" data-i18n="chooseFile">Выбрать файл</button>
+        <div class="open-actions">
+          <button id="open-file" type="button" data-i18n="chooseFile">Выбрать файл</button>
+          <button id="open-folder" class="secondary" type="button" data-i18n="chooseFolder">Выбрать папку</button>
+        </div>
         <p class="privacy" data-i18n="privacy">Файл обрабатывается на вашем устройстве.</p>
       </div>
       <div class="viewport-illustration">
@@ -71,7 +90,8 @@
       </div>
     </div>
     <iframe id="viewer" class="viewer-frame" title="3D-просмотр модели" data-i18n="viewerTitle" data-i18n-attr="title" sandbox="allow-scripts" hidden></iframe>
-    <input id="file-input" type="file" accept=".rvt,.rfa,.nwc" hidden>
+    <input id="file-input" type="file" hidden>
+    <input id="folder-input" type="file" webkitdirectory hidden>
   </section>
   <section id="operations" aria-labelledby="operation-title" hidden>
     <div class="operation-heading">
@@ -84,9 +104,15 @@
           <h2 data-i18n="sourceFile">Исходный файл</h2>
           <div id="operation-drop" class="operation-drop">
             <input id="operation-input" type="file" hidden>
+            <input id="operation-folder" type="file" webkitdirectory hidden>
             <p id="operation-file" class="file-name">Перетащите модель сюда</p>
             <p id="operation-accept" class="operation-hint"></p>
-            <button id="choose-operation" type="button" class="secondary">Выбрать файл</button>
+            <select id="operation-model" aria-label="Найдено несколько моделей. Выберите, какую открыть." data-i18n="chooseModel" data-i18n-attr="aria-label" hidden></select>
+            <div class="operation-choose">
+              <button id="choose-operation" type="button" class="secondary">Выбрать файл</button>
+              <button id="choose-operation-folder" type="button" class="secondary" data-i18n="chooseFolder">Выбрать папку</button>
+              <button id="show-operation-tile-files" type="button" class="secondary" data-i18n="showTileFiles" aria-controls="operation-model" hidden>Показать вложенные наборы 3D Tiles и файлы GLB и PNTS</button>
+            </div>
           </div>
         </div>
         <div class="operation-settings">

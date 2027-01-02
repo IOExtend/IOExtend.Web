@@ -136,7 +136,7 @@ body:has(#workspace[hidden]) #model-bar { display: none; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-#replace-file {
+#replace-file, #replace-folder {
   flex: none;
   display: flex;
   align-items: center;
@@ -145,6 +145,8 @@ body:has(#workspace[hidden]) #model-bar { display: none; }
   padding: .25rem .75rem;
   font-size: .875rem;
 }
+#replace-folder { width: 36px; padding: 0; justify-content: center; }
+#replace-folder span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .header-actions { grid-column: 4; display: flex; align-items: center; gap: .25rem; }
 .source-link { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 4px; color: var(--muted); }
@@ -230,6 +232,7 @@ main, #workspace { display: flex; flex-direction: column; flex: 1; min-height: 0
   background-repeat: no-repeat;
 }
 #workspace.dragging { background: #1b3039; }
+#workspace.dragging .viewer-frame { pointer-events: none; }
 #workspace.dragging:has(#drop-area:not([hidden]))::before { --mark: var(--cyan); inset: 1.75rem; }
 
 h1 { margin: 0; font-size: 2rem; line-height: 1.12; letter-spacing: -.02em; text-wrap: balance; }
@@ -252,6 +255,7 @@ h1 { margin: 0; font-size: 2rem; line-height: 1.12; letter-spacing: -.02em; text
   border: 1px solid var(--line);
 }
 .viewer-formats li + li code { color: #a8ceff; }
+.open-actions { display: flex; flex-wrap: wrap; gap: .75rem; }
 .privacy { margin: .9rem 0 0; color: var(--muted); font-size: .875rem; }
 
 .viewport-illustration { display: grid; justify-items: center; pointer-events: none; }
@@ -299,6 +303,10 @@ h1 { margin: 0; font-size: 2rem; line-height: 1.12; letter-spacing: -.02em; text
 #status-content { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; justify-content: center; }
 #status { flex: 0 1 auto; min-height: 0; margin: 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 #status[data-error] { color: var(--error); }
+#status-models:not([hidden]) { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .5rem; }
+#status-model { flex: 1 1 10rem; min-width: 0; min-height: 36px; padding: .25rem .5rem; border: 1px solid var(--line); border-radius: 4px; background: var(--page); color: var(--ink); font: inherit; }
+#status-models button, #status-folder { min-height: 36px; padding: .25rem .7rem; font-size: inherit; }
+#status-folder { align-self: flex-start; margin-top: .5rem; }
 #cancel { flex: none; min-height: 36px; padding: .25rem .7rem; font-size: inherit; }
 #dismiss-status {
   flex: none;
@@ -353,7 +361,7 @@ h1 { margin: 0; font-size: 2rem; line-height: 1.12; letter-spacing: -.02em; text
 .viewer-loading { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .001; }
 
 @media (max-width: 1240px) {
-  #replace-file { width: 40px; min-height: 40px; padding: 0; justify-content: center; }
+  #replace-file, #replace-folder { width: 40px; min-height: 40px; padding: 0; justify-content: center; }
   #replace-file span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 /* Narrower than this the corner is too small for a message, so it moves between the side panel and the view cube. */
@@ -417,5 +425,5 @@ h1 { margin: 0; font-size: 2rem; line-height: 1.12; letter-spacing: -.02em; text
 }
 @media (pointer: coarse) {
   .tools-nav a { min-height: 44px; }
-  #replace-file, #cancel, #dismiss-status, .source-link, #site-language { min-width: 44px; min-height: 44px; }
+  #replace-file, #replace-folder, #cancel, #dismiss-status, #status-model, #status-models button, #status-folder, .source-link, #site-language { min-width: 44px; min-height: 44px; }
 }

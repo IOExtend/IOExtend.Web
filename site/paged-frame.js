@@ -2,6 +2,9 @@ import { openMeshPackage } from './src/stream/meshSource.js';
 import { readProperties } from '#element-properties';
 import { completeView } from '#complete-view';
 
+window.addEventListener('dragenter', event => {
+  if (event.dataTransfer.types.includes('Files')) parent.postMessage({ type: 'ioviewer-drag' }, '*');
+});
 window.addEventListener('dragover', event => {
   if (!event.dataTransfer.types.includes('Files')) return;
   event.preventDefault();
