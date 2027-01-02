@@ -122,7 +122,9 @@ self.onmessage = async ({ data }) => {
       globalThis.IOEXTEND_OUT_OF_MEMORY = () => {
         globalThis.IOEXTEND_OUT_OF_MEMORY = undefined;
         console.debug('IOExtend gc profile', JSON.stringify({ relaxed, failedAllocation: true }));
-        self.postMessage({ localized: { key: 'view.memory' }, restartStrict: relaxed });
+        // A storage failure that came first is reported as such and never retried with the strict profile.
+        if (exhaustedStorage) self.postMessage({ localized: { key: 'view.storage' } });
+        else self.postMessage({ localized: { key: 'view.memory' }, restartStrict: relaxed });
       };
     }
     const runtime = revit && !nativeAot
