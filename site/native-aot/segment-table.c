@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <string.h>
 
-// 12 bytes for every step of 4 GB. The segments of native-aot-gc.js need 128 steps or fewer.
+// 12 bytes for every step of 4 GB. The segments of native-aot-gc.js need 256 steps or fewer.
 #define TABLE 4096
 
 extern uint8_t *g_gc_lowest_address, *g_gc_highest_address;
